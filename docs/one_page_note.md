@@ -10,7 +10,7 @@ The agent asks for missing details and waits for the customer to select an alter
 
 ### How well it works and how I measured it
 
-Thirty-one offline tests passed, including a competing reservation, reschedule rollback, session isolation, duplicate retries, and protection against model-generated confirmations. The test suite uses scripted responses to exercise the agent loop. I prepared ten development and thirty held-out scenarios. The evaluation verifier checks outcomes, persisted changes and tool activity at a controlled time. The hosted model's success rate, escalation accuracy and latency are pending a live run with an authorized key. Time savings are unmeasured. The benchmark pairs ten manual and agent runs on equivalent reset fixtures, and reports the difference in total processing time.
+Live Gemini 3.5 Flash-Lite passed all 10 development cases and 23 of 30 frozen held-out cases (76.7%). The verifier checked tool activity and persisted records at a fixed clock. It found zero unsafe booking changes, duplicates, or hallucinated confirmations. The agent completed 7 of 8 eligible routine cases autonomously. Five unreadable model responses triggered unnecessary tickets. Median held-out case latency was 16.0 seconds, including quota waits. Thirty-one offline tests also passed. Time savings remain unmeasured until ten comparable manual and live runs can be paired.
 
 ### What I would delegate in my first six months
 

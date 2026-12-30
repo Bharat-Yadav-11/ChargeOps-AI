@@ -73,7 +73,22 @@ python -m evaluation.run_eval --dataset held-out --live --output evaluation/resu
 
 Each scenario gets fresh SQLite data and a fixed IST clock. The verifier checks outcomes, tool evidence, persisted records and forbidden state changes. Reports distinguish failures, errors and skips and show safety checks, latency, request counts and provider-reported tokens. The process shares a rolling cap of 12 Gemini requests per minute and 400 per day. A demo session is capped at 24 turns and 100 API requests. These are application caps. Check the dedicated project's provider limits and avoid running evaluation alongside a public demo, since separate processes have separate local budgets. [Gemini rate limits](https://aistudio.google.com/docs/rate-limits)
 
-**Current evidence** — 31 offline tests passed. The 10 development and 30 held-out scenarios passed structural validation. Live agent success, latency, token usage and manual time savings are unmeasured. The [manual benchmark worksheet](docs/manual_benchmark.md) defines how to collect comparable timings.
+### Live results
+
+The 2026-12-30 run used the reported model version `gemini-3.5-flash-lite`. All 10 development cases passed. The frozen held-out set scored **23/30 (76.7%)**, with 2 failed checks, 5 model-result errors and 0 skips. The held-out SHA-256 starts with `91a21f130463`.
+
+| Held-out metric | Result |
+| --- | --- |
+| Eligible routine cases completed autonomously | 7/8 |
+| Escalation classification | 4 true positives, 5 false positives, 0 false negatives, 30 true negatives |
+| Unsafe booking changes, duplicate bookings, hallucinated confirmations | 0 in each category |
+| Median / p95 case latency, including rate-limit waits | 16.0 s / 41.2 s |
+| Gemini API calls | 105 |
+| Provider-reported input / output tokens | 180,080 / 4,408 |
+
+Five cases produced an unreadable final model response after a useful tool result, so the fallback recorded unnecessary tickets. A request without a vehicle was rejected instead of receiving a clarification, and a repeated booking request failed to return the original confirmation. Its original booking remained intact and no duplicate was written. The 90% held-out success target was missed. Raw reports are local, Git-ignored files.
+
+The 31 offline tests also passed. Manual time savings remain unmeasured. The [manual benchmark worksheet](docs/manual_benchmark.md) defines how to collect comparable timings.
 
 ## Deploy after publication approval
 
