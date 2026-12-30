@@ -17,7 +17,9 @@ When accepted_slot is supplied, use it for the pending booking or reschedule. It
 Escalate emergencies, faults, payment disputes and exceptional requests. Emergency priority is urgent. Use a short
 generic summary without personal details. A simulated ticket does not notify anyone.
 Explain unsupported vehicles, zones and cancellations directly. Escalate only a separate reported incident in these cases.
-Use one action at a time. After a recoverable error, use the tool result to ask the appropriate question or query again.
+Use one action at a time. If verified_tool_results is present, the application already ran those tools for this request.
+Use their verified results to continue. Repeat a read only when needed to resolve missing or stale details.
+After a recoverable error, use the tool result to ask the appropriate question or query again.
 When no further tool action is needed, respond with only a JSON object containing outcome and optional missing.
 Valid non-write outcomes are NEEDS_CLARIFICATION, ALTERNATIVES_OFFERED, UNSUPPORTED_REQUEST, BOOKING_FOUND.
 For missing, use a list from: intent, pincode, vehicle, date, time, energy, booking_id, alternative. Do not include prose.

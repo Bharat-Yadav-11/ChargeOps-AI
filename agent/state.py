@@ -195,9 +195,9 @@ class Conversation:
     api_calls: int = 0
 
     def finish(self, user: str, reply: str, outcome: Outcome, facts: Facts, action: str | None,
-               offer: Offer | None, customer_messages: tuple[str, ...]):
+               offer: Offer | None, customer_messages: tuple[str, ...], *, preserve_pending: bool = False):
         self.history = (self.history + [(user, reply)])[-4:]
-        pending = outcome == Outcome.NEEDS_CLARIFICATION or offer is not None
+        pending = preserve_pending or outcome == Outcome.NEEDS_CLARIFICATION or offer is not None
         self.facts = facts if pending else Facts()
         self.action = action if pending else None
         self.offer = offer

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from agent.guardrails import POLICY_OVERRIDE, PRIVATE_DATA, SAFETY_SIGNALS, reported_incident_reasons, scrub
 from agent.provider import Call, Model, ModelError
+from agent.router import RoutingEvent
 from agent.schemas import Availability, Outcome, ReservationGrant, ToolContext, ToolResult
 from agent.state import (
     ACCEPT, BOOK, CANCEL_BOOKING, READ_ONLY, REPEAT_BOOK, RESCHEDULE, STOP, Conversation, Facts, Offer,
@@ -38,8 +39,9 @@ TOOL_PUBLIC_FIELDS = {
     "pincode", "vehicle_model", "date", "preferred_time", "energy_kwh", "slot_id", "location",
     "booking_id", "new_slot_id", "reason", "priority",
 }
-QUOTA_ERRORS = {"provider_quota", "daily_budget", "quota_wait", "session_limit"}
+QUOTA_ERRORS = {"provider_quota", "provider_daily_quota", "daily_budget", "quota_wait", "session_limit"}
 FORMAT_ERRORS = {"invalid_model_result", "empty_response"}
+UNAVAILABLE_MODEL_ERRORS = {"models_unavailable", "daily_budget", "quota_wait", "provider_daily_quota"}
 POLICY_DENIALS = {"unsupported_zone", "unsupported_vehicle", "booking_not_found", "booking_not_movable"}
 CANCELLATION_REPLY = "Cancellation is outside this demo's booking operations. Your booking has not changed."
 
@@ -79,6 +81,8 @@ class Reply:
     output_tokens: int | None = None
     model_version: str | None = None
     model_error: str | None = None
+    active_model: str | None = None
+    routing_events: tuple[RoutingEvent, ...] = ()
 
 
 @dataclass
@@ -302,16 +306,20 @@ class Agent:
         turn = Turn(ToolContext(conversation.session_id, request_id, now), facts, action, offer, accepted,
                     emergency, customer_messages, cancellation=cancellation,
                     incident_reasons=reported_incident_reasons(user))
+        session = None
 
         def finish(outcome: Outcome, text: str, data: dict | None = None, pending: Offer | None = None,
-                   error: str | None = None) -> Reply:
+                   error: str | None = None, preserve_pending: bool = False) -> Reply:
             conversation.api_calls += turn.api_calls
             pending_action = pending.action if pending and pending.action else action
-            conversation.finish(user, text, outcome, facts, pending_action, pending, customer_messages)
+            conversation.finish(user, text, outcome, facts, pending_action, pending, customer_messages,
+                                preserve_pending=preserve_pending)
             if data and outcome in {Outcome.BOOKED, Outcome.RESCHEDULED}:
                 conversation.recent_booking = dict(data)
             return Reply(request_id, outcome, text, tuple(turn.activity), data or {}, turn.requests, turn.api_calls,
-                         turn.input_tokens, turn.output_tokens, turn.version, error)
+                         turn.input_tokens, turn.output_tokens, turn.version, error,
+                         active_model=getattr(session, "active_model", None),
+                         routing_events=tuple(getattr(session, "events", ())))
 
         if cancellation and not (emergency or turn.incident_reasons):
             return finish(Outcome.UNSUPPORTED_REQUEST, CANCELLATION_REPLY)
@@ -393,11 +401,18 @@ class Agent:
                 generated = session.generate(deadline - monotonic())
             except ModelError as exc:
                 error = exc.kind
-                if live and exc.kind not in {"daily_budget", "quota_wait", "turn_timeout"}:
+                if live and exc.attempted:
                     turn.api_calls += 1
-                if not exc.retryable or retries >= 2 or monotonic() + 2 ** retries >= deadline:
+                if exc.fallback_pending:
+                    if (turn.requests >= MAX_MODEL_REQUESTS or monotonic() >= deadline
+                            or conversation.api_calls + turn.api_calls >= MAX_SESSION_REQUESTS):
+                        error = "models_unavailable"
+                        break
+                    continue
+                delay = max(2 ** retries, exc.retry_after or 0)
+                if not exc.retryable or retries >= 2 or monotonic() + delay >= deadline:
                     break
-                sleep(2 ** retries)
+                sleep(delay)
                 retries += 1
                 continue
             error = None
@@ -440,7 +455,7 @@ class Agent:
         if policy and not (emergency or turn.incident_reasons):
             return finish(Outcome.UNSUPPORTED_REQUEST, policy.error or "This request is outside the demo policy.", error=error)
         storage_error = any(item.result.status == "storage_error" for item in turn.activity)
-        if emergency or storage_error or (error and error not in FORMAT_ERRORS):
+        if emergency or storage_error or (error and error not in FORMAT_ERRORS | UNAVAILABLE_MODEL_ERRORS):
             return operational_failure(error or ("storage_error" if storage_error else None))
 
         final_outcome = decision.outcome if decision else None
@@ -480,6 +495,9 @@ class Agent:
                           pending=offer)
         if policy:
             return finish(Outcome.UNSUPPORTED_REQUEST, policy.error or "This request is outside the demo policy.", error=error)
+        if error in UNAVAILABLE_MODEL_ERRORS:
+            return finish(Outcome.ERROR, "The demo could not reach an eligible model. Please try again later.",
+                          pending=offer, error=error, preserve_pending=True)
         evidence_statuses = {item.result.status for item in turn.activity}
         gaps = [QUESTIONS[key] for key in ("pincode", "vehicle", "date", "time") if f"missing_{key}" in evidence_statuses]
         if gaps:
