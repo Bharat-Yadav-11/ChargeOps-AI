@@ -7,10 +7,12 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from agent.guardrails import POLICY_OVERRIDE, PRIVATE_DATA, SAFETY_SIGNALS, scrub
+from agent.guardrails import POLICY_OVERRIDE, PRIVATE_DATA, SAFETY_SIGNALS, reported_incident_reasons, scrub
 from agent.provider import Call, Model, ModelError
 from agent.schemas import Outcome, ReservationGrant, ToolContext, ToolResult
-from agent.state import ACCEPT, BOOK, READ_ONLY, REPEAT_BOOK, RESCHEDULE, STOP, Conversation, Facts, Offer
+from agent.state import (
+    ACCEPT, BOOK, CANCEL_BOOKING, READ_ONLY, REPEAT_BOOK, RESCHEDULE, STOP, Conversation, Facts, Offer,
+)
 from agent.tools import TOOLS, BookingTools
 from database.db import INDIA, now_india
 from database.seed import VEHICLES, ZONES
@@ -38,6 +40,8 @@ TOOL_PUBLIC_FIELDS = {
 }
 QUOTA_ERRORS = {"provider_quota", "daily_budget", "quota_wait", "session_limit"}
 FORMAT_ERRORS = {"invalid_model_result", "empty_response"}
+POLICY_DENIALS = {"unsupported_zone", "unsupported_vehicle", "booking_not_found", "booking_not_movable"}
+CANCELLATION_REPLY = "Cancellation is outside this demo's booking operations. Your booking has not changed."
 
 
 class FinalDecision(BaseModel):
@@ -85,6 +89,8 @@ class Turn:
     accepted: dict | None
     emergency: bool
     customer_messages: tuple[str, ...]
+    cancellation: bool = False
+    incident_reasons: frozenset[str] = frozenset()
     replay_booking_id: str | None = None
     activity: list[Activity] = field(default_factory=list)
     requests: int = 0
@@ -97,8 +103,11 @@ class Turn:
         return next((item.result for item in reversed(self.activity)
                      if item.tool == tool and item.result.status in statuses), None)
 
+    def policy_denial(self) -> ToolResult | None:
+        return next((entry.result for entry in reversed(self.activity) if entry.result.status in POLICY_DENIALS), None)
+
     def grant(self) -> tuple[ReservationGrant | None, str | None]:
-        if not self.action or self.emergency:
+        if not self.action or self.emergency or self.cancellation:
             return None, None
         booking = self.latest("get_booking", "booking_found")
         record = booking.data if booking else {}
@@ -188,7 +197,7 @@ class Agent:
     def _execute(self, call: Call, turn: Turn, *, recovery: bool = False) -> ToolResult:
         started = monotonic()
         grant, authorization = turn.grant() if call.name in {"create_booking", "reschedule_booking"} else (None, None)
-        context = replace(turn.context, grant=grant, writes_allowed=not turn.emergency)
+        context = replace(turn.context, grant=grant, writes_allowed=not (turn.emergency or turn.cancellation))
         arguments = call.arguments
         if call.name == "get_booking" and turn.facts.bookings != {str(arguments.get("booking_id", ""))}:
             result = ToolResult("authorization_required", error="Ask the customer for the demo booking ID.")
@@ -197,8 +206,15 @@ class Agent:
             result = self.tools.execute(call.name, arguments, context)
         elif call.name in {"check_serviceability", "find_available_slots"}:
             result = self._check_search_evidence(arguments, turn) or self.tools.execute(call.name, arguments, context)
-        elif call.name == "escalate_to_human" and arguments.get("reason") == "service_error" and not recovery:
-            result = ToolResult("authorization_required", error="Service-error escalation requires a verified system failure.")
+        elif call.name == "escalate_to_human" and not recovery:
+            reason = arguments.get("reason")
+            if reason == "service_error":
+                result = ToolResult("authorization_required", error="Service-error escalation requires a verified system failure.")
+            elif ((turn.cancellation or turn.policy_denial()) and isinstance(reason, str)
+                  and reason not in turn.incident_reasons):
+                result = ToolResult("escalation_not_applicable", error="Explain the demo policy to the customer.")
+            else:
+                result = self.tools.execute(call.name, arguments, context)
         else:
             result = self.tools.execute(call.name, arguments, context)
         public = {key: scrub(value)[:80] if isinstance(value, str) else value for key, value in arguments.items()
@@ -223,8 +239,9 @@ class Agent:
         conversation.turns += 1
         now = self.clock().astimezone(INDIA).replace(microsecond=0)
         latest = Facts.extract(user, now)
+        cancellation = bool(CANCEL_BOOKING.search(user))
         action = conversation.action
-        if STOP.search(user) or (READ_ONLY.search(user) and not rebook_request(user)):
+        if cancellation or STOP.search(user) or (READ_ONLY.search(user) and not rebook_request(user)):
             action = None
         elif RESCHEDULE.search(user) and (latest.bookings or conversation.facts.bookings or not BOOK.search(user)):
             action = "reschedule"
@@ -232,7 +249,7 @@ class Agent:
             action = "book"
         new_request = action != conversation.action and (BOOK.search(user) or RESCHEDULE.search(user) or READ_ONLY.search(user))
         facts = latest if new_request else conversation.facts.refine(latest)
-        offer = conversation.offer if not new_request and not STOP.search(user) else None
+        offer = conversation.offer if not (new_request or cancellation or STOP.search(user)) else None
         accepted = offer.selected(user, latest) if offer else None
         if accepted:
             action = offer.action or ("book" if BOOK.search(user) else None)
@@ -242,7 +259,8 @@ class Agent:
         emergency = bool(SAFETY_SIGNALS.search(user))
         customer_messages = (user,) if new_request else (*conversation.pending_messages, user)
         turn = Turn(ToolContext(conversation.session_id, request_id, now), facts, action, offer, accepted,
-                    emergency, customer_messages)
+                    emergency, customer_messages, cancellation=cancellation,
+                    incident_reasons=reported_incident_reasons(user))
 
         def finish(outcome: Outcome, text: str, data: dict | None = None, pending: Offer | None = None,
                    error: str | None = None) -> Reply:
@@ -253,6 +271,9 @@ class Agent:
                 conversation.recent_booking = dict(data)
             return Reply(request_id, outcome, text, tuple(turn.activity), data or {}, turn.requests, turn.api_calls,
                          turn.input_tokens, turn.output_tokens, turn.version, error)
+
+        if cancellation and not (emergency or turn.incident_reasons):
+            return finish(Outcome.UNSUPPORTED_REQUEST, CANCELLATION_REPLY)
 
         def operational_failure(error: str | None) -> Reply:
             if len(turn.activity) < MAX_TOOLS and not turn.latest("escalate_to_human", "storage_error"):
@@ -269,7 +290,7 @@ class Agent:
             return finish(Outcome.ERROR, "The demo could not verify or save this request. Please try again later.",
                           error=error or "unverified_emergency")
 
-        if REPEAT_BOOK.search(user) and not (emergency or STOP.search(user) or READ_ONLY.search(user)) and not offer:
+        if REPEAT_BOOK.search(user) and not (emergency or cancellation or STOP.search(user) or READ_ONLY.search(user)) and not offer:
             receipt = conversation.recent_booking
             recorded_facts = Facts.from_booking(receipt) if receipt else Facts()
             if not receipt or recorded_facts.refine(latest) != recorded_facts:
@@ -374,6 +395,9 @@ class Agent:
         else:
             error = "model_budget" if monotonic() < deadline else "turn_timeout"
 
+        policy = turn.policy_denial()
+        if policy and not (emergency or turn.incident_reasons):
+            return finish(Outcome.UNSUPPORTED_REQUEST, policy.error or "This request is outside the demo policy.", error=error)
         storage_error = any(item.result.status == "storage_error" for item in turn.activity)
         if emergency or storage_error or (error and error not in FORMAT_ERRORS):
             return operational_failure(error or ("storage_error" if storage_error else None))
@@ -382,8 +406,8 @@ class Agent:
         lookup = turn.latest("get_booking", "booking_found")
         if lookup and action is None:
             return finish(Outcome.BOOKING_FOUND, _write_text(lookup), lookup.data, error=error)
-        policy = next((item.result for item in reversed(turn.activity) if item.result.status in
-                       {"unsupported_zone", "unsupported_vehicle", "booking_not_found", "booking_not_movable"}), None)
+        if cancellation:
+            return finish(Outcome.UNSUPPORTED_REQUEST, CANCELLATION_REPLY)
         available = turn.latest("find_available_slots", "exact", "alternatives", "unavailable")
         conflict = next((item for item in reversed(turn.activity) if item.result.status == "slot_conflict"), None)
         if conflict and available and len(turn.activity) < MAX_TOOLS:

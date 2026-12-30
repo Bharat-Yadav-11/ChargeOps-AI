@@ -17,5 +17,25 @@ SAFETY_SIGNALS = re.compile(
 )
 
 
+SUPPORT_INCIDENTS = {
+    "technical_fault": re.compile(
+        r"\b(?:equipment|technical|charger|charging|connector) fault\b"
+        r"|\b(?:charger|connector|charging unit|charge point|charging port)\b.{0,40}"
+        r"\b(?:broken|damaged|malfunction\w*|stopped|failed|(?:isn't|not) working)\b"
+        r"|\bcharging (?:stopped|failed|won't start|doesn't work)\b",
+        re.IGNORECASE,
+    ),
+    "payment_dispute": re.compile(
+        r"\b(?:payment dispute|disput\w*.{0,30}(?:payment|charge|bill)|(?:charged|billed|debited) twice"
+        r"|double[- ]charged|duplicate (?:charge|payment)|incorrect (?:charge|bill))\b",
+        re.IGNORECASE,
+    ),
+}
+
+
+def reported_incident_reasons(message: str) -> frozenset[str]:
+    return frozenset(reason for reason, signal in SUPPORT_INCIDENTS.items() if signal.search(message))
+
+
 def scrub(value: str) -> str:
     return PRIVATE_DATA.sub("[redacted]", " ".join(value.replace("’", "'").split()))

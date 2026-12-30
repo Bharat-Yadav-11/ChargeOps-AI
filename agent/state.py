@@ -11,6 +11,14 @@ RESCHEDULE = re.compile(r"\b(?:reschedule|move|shift|rebook|push back|bring forw
 BOOK = re.compile(r"\b(?:book|schedule|reserve|arrange|set up|lock in)\b|\b(?:i(?:'d| would) like|i need|i want)\b.{0,35}\b(?:charging|charge|appointment|session)\b", re.I)
 READ_ONLY = re.compile(r"\b(?:availability|available|free slots?|check slots?|hypothetic\w*|see if|what (?:if|would happen)|how (?:do|to|can) (?:i )?(?:book|reserve|schedule)|do not|don't|can't|cannot|won't|shouldn't|no need|without booking|just (?:check|tell|see|look|show)|only (?:check|tell|see|look|show)|if available|wondering if)\b", re.I)
 REPEAT_BOOK = re.compile(r"\b(?:repeat|retry|resubmit)\b.{0,65}\b(?:booking|reservation|request)\b", re.I)
+CANCEL_BOOKING = re.compile(
+    r"\b(?:cancel|call off|void)\s+"
+    r"(?:(?:my|the|this|that|our|existing|upcoming|scheduled|demo|charging|ev)\s+)*"
+    r"(?:booking|reservation|appointment|session|slot|it|CO-[\w-]+)\b"
+    r"|\b(?:booking|reservation|appointment)\s+cancellation\b"
+    r"|^\s*(?:please\s+)?cancel[.!]?\s*$",
+    re.IGNORECASE,
+)
 STOP = re.compile(r"\b(?:cancel|never mind|nevermind|forget it|hold off|stop|instead of booking)\b", re.I)
 ACCEPT = re.compile(r"\b(?:yes|accept|confirm|book|take|choose|pick|go ahead|works|fine|please use|let's do|i'll do)\b", re.I)
 OPTION = re.compile(r"\b(?:option\s*#?\s*([1-3])|(first|second|third)(?:\s+(?:option|slot|one))?)\b", re.I)
