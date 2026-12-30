@@ -4,11 +4,13 @@ from datetime import timedelta
 import pytest
 
 from agent.schemas import IncidentGrant, Outcome, TicketResolutionGrant, ToolContext
+from agent.state import Conversation
 from database.db import connect, initialize
 from tests.test_escalation_policy import escalation
 from tests.test_orchestrator import CREATE, NOW, SEARCH, SESSION, USER, calls, decision, sandbox, start
 
 DAMAGE = "I want to report a damaged charging connector."
+OPERATOR_REPORT = "The demo charging connector is damaged and charging stopped. Can an operator take a look?"
 REQUEST = "The technical fault has been resolved. Please close my escalation ticket."
 FAULT = {"reason": "technical_fault", "priority": "normal", "request_summary": "Synthetic damaged connector"}
 
@@ -46,6 +48,63 @@ def test_customer_repro_fault_booking_implicit_then_explicit_closure(sandbox):
     bookings, tickets = tools.session_records(SESSION)
     assert tickets == [requested.data] and booked.data in bookings
     assert len(agent.model.contexts) == 2
+
+
+def test_repeated_operator_report_then_customer_closure_wording(sandbox):
+    tools, state = sandbox
+    agent, _ = start(sandbox, calls(escalation("technical_fault")), decision("NEEDS_CLARIFICATION", "pincode"))
+    before_bookings = tools.session_records(SESSION)[0]
+    first = agent.run(state, OPERATOR_REPORT)
+    ticket_id = first.data["ticket_id"]
+    replay = agent.run(state, OPERATOR_REPORT)
+    assert replay.outcome == Outcome.TICKET_FOUND and replay.data == first.data
+    assert not replay.model_requests
+
+    for message in ("close the tickets", "mark it as close", f"mark the ticket {ticket_id} as close"):
+        reply = agent.run(state, message)
+        assert reply.outcome == Outcome.TICKET_REVIEW_REQUESTED and not reply.model_requests
+        assert reply.data["ticket_id"] == ticket_id and reply.data["status"] == "pending_review"
+    assert len(agent.model.contexts) == 1
+    assert tools.session_records(SESSION) == (before_bookings, [reply.data])
+
+    closed = tools.execute("resolve_escalation_ticket", {"ticket_id": ticket_id},
+                           context(action="operator_close", ticket_id=ticket_id))
+    assert closed.data["status"] == "resolved"
+
+
+@pytest.mark.parametrize("message", ["close the tickets", "mark it as close"])
+def test_unclear_closure_keeps_multiple_tickets_open(sandbox, message):
+    tools, state = sandbox
+    state.recent_ticket_id = ticket(tools)
+    second = ticket(tools, reason="payment_dispute")
+    agent, _ = start(sandbox)
+    reply = agent.run(state, message)
+    assert reply.outcome == Outcome.NEEDS_CLARIFICATION and not reply.model_requests
+    assert all(ticket_id in reply.text for ticket_id in (state.recent_ticket_id, second))
+    assert {row["status"] for row in tools.tickets_for_session(SESSION)} == {"open"}
+    assert agent.run(state, f"Use {second}.").outcome == Outcome.TICKET_REVIEW_REQUESTED
+
+
+@pytest.mark.parametrize("message", ["close the tickets", "mark it as close", "mark the ticket {ticket_id} as close"])
+def test_customer_closure_wording_requests_review_for_an_open_ticket(sandbox, message):
+    tools, state = sandbox
+    ticket_id = ticket(tools)
+    state.recent_ticket_id = ticket_id
+    agent, _ = start(sandbox)
+    reply = agent.run(state, message.format(ticket_id=ticket_id))
+    assert reply.outcome == Outcome.TICKET_REVIEW_REQUESTED and not reply.model_requests
+    assert tools.tickets_for_session(SESSION)[0]["status"] == "pending_review"
+
+
+def test_repeat_report_does_not_match_other_sessions(sandbox):
+    tools, state = sandbox
+    agent, _ = start(sandbox, calls(escalation("technical_fault")), calls(escalation("technical_fault")))
+    first = agent.run(state, OPERATOR_REPORT)
+    other = agent.run(Conversation("another-reviewer"), OPERATOR_REPORT)
+    assert first.outcome == other.outcome == Outcome.ESCALATED
+    assert first.data["ticket_id"] != other.data["ticket_id"] and other.model_requests == 1
+    assert tools.tickets_for_session(SESSION) == [first.data]
+    assert tools.tickets_for_session("another-reviewer") == [other.data]
 
 
 def test_question_about_prior_resolution_is_a_read_only_lookup(sandbox):

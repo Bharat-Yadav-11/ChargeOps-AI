@@ -346,7 +346,7 @@ class Agent:
         if turn.emergency:
             text += " The reported immediate concern needs attention. Contact local emergency services directly if there is danger."
         elif result.status == "ticket_review_requested":
-            text += " The operator can review and close it in the sandbox."
+            text += " Open Simulated operator review to review and close it."
         elif request.action == "reported_resolution" and result.data["status"] == "open":
             text += " You can request a simulated operator review if you want it closed."
         outcome = Outcome.TICKET_REVIEW_REQUESTED if result.status == "ticket_review_requested" else Outcome.TICKET_FOUND
@@ -411,6 +411,19 @@ class Agent:
                          turn.input_tokens, turn.output_tokens, turn.version, error,
                          active_model=getattr(session, "active_model", None),
                          routing_events=tuple(getattr(session, "events", ())))
+
+        if ticket is None and incident:
+            started = monotonic()
+            replay = self.tools.find_escalation_replay(turn.context)
+            if replay.status == "ticket_found":
+                ticket = TicketRequest("lookup", (replay.data["ticket_id"],))
+            elif replay.status in {"ticket_ambiguous", "storage_error"}:
+                ticket = TicketRequest("lookup", ())
+                turn.activity.append(Activity("find_escalation_replay", {}, replay, (monotonic() - started) * 1000))
+                if replay.status == "storage_error":
+                    return finish(Outcome.ERROR, "I could not verify whether this incident already has a ticket. Please try again.")
+                conversation.pending_ticket_action = ticket.action
+                return finish(Outcome.NEEDS_CLARIFICATION, _ticket_choices(replay.data["tickets"]))
 
         if ticket:
             outcome, text, data = self._follow_ticket(ticket, turn, conversation)

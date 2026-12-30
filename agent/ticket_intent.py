@@ -18,15 +18,19 @@ CLOSE_ALL = re.compile(
     r"(?:(?:open|unresolved|demo|support|escalation)\s+)*tickets(?:,?\s+please)?[.!?]?\s*",
     re.IGNORECASE,
 )
+TICKET_SUBJECT = (
+    r"(?:(?:my|the|this|that|our|original|open|existing|support|escalation|demo|technical)\s+)*"
+    r"(?:tickets?|incidents?|escalations?|cases?|issues?|problems?|faults?|TK-[\w-]+)\b"
+)
 CLOSE = re.compile(
-    r"\b(?:close|resolve)\s+(?:(?:my|the|this|that|our|original|open|existing|support|escalation|demo|technical)\s+)*"
-    r"(?:ticket|incident|escalation|case|issue|problem|fault|it|TK-[\w-]+)\b"
-    r"|\bmark\b.{0,45}\bas (?:resolved|closed)\b"
+    rf"\b(?:close|resolve)\s+(?:{TICKET_SUBJECT}|it\b)"
+    rf"|\bmark\s+{TICKET_SUBJECT}(?:\s+(?:id\s+)?TK-[\w-]+)?\s+as\s+(?:closed?|resolved)\b"
     r"|\b(?:request\w*|need|want|please)\b.{0,30}\b(?:ticket|incident|case) closure\b"
     r"|\b(?:would like|want|need|please)\b.{0,40}\b(?:ticket|case|incident)\b.{0,20}\b(?:closed|resolved)\b"
     r"|^\s*(?:please\s+)?(?:close|resolve)[.!]?\s*$",
     re.IGNORECASE,
 )
+MARK_REFERENCED = re.compile(r"\bmark\s+(?:it|them)\s+as\s+(?:closed?|resolved)\b", re.IGNORECASE)
 NEGATED_CLOSE = re.compile(r"\b(?:do not|don't|never|no need to|not yet)\s+(?:close|resolve|mark)\b", re.IGNORECASE)
 QUESTION = re.compile(r"\b(?:how (?:do|can|would|should) (?:I|we)|how to|what if|hypothetically)\b", re.IGNORECASE)
 STATUS_CHECK = re.compile(r"\b(?:did you|have you|(?:has|was|is) (?:the|my|this|that))\b", re.IGNORECASE)
@@ -69,7 +73,8 @@ def ticket_request(message: str, has_context: bool = False, pending: TicketActio
         action = "lookup"
     elif CLOSE_ALL.fullmatch(message):
         action = "request_all_reviews"
-    elif CLOSE.search(message) and not (NEGATED_CLOSE.search(message) or QUESTION.search(message)):
+    elif ((CLOSE.search(message) or (has_context and MARK_REFERENCED.search(message)))
+          and not (NEGATED_CLOSE.search(message) or QUESTION.search(message))):
         action = "request_review"
     elif references and pending and TICKET_SELECTION.fullmatch(message):
         action = pending

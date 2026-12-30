@@ -283,6 +283,28 @@ class BookingTools:
             return ToolResult("ticket_not_found", error="No matching ticket belongs to this demo session.")
         return ToolResult("ticket_found", record)
 
+    def _recorded_incident(self, session_id: str, reason: str, fingerprint: str) -> sqlite3.Row | None:
+        return self.db.execute(
+            TICKET_RECORD + " WHERE session_id = ? AND reason = ? AND incident_key = ?",
+            (session_id, reason, fingerprint),
+        ).fetchone()
+
+    def find_escalation_replay(self, context: ToolContext) -> ToolResult:
+        incident = context.incident
+        if incident is None or not incident.fingerprint:
+            return ToolResult("ticket_not_found")
+        # An emergency must match its emergency ticket, even if the report also describes equipment damage.
+        reasons = ("emergency",) if "emergency" in incident.reasons else sorted(incident.reasons)
+        try:
+            with self.lock:
+                rows = [self._recorded_incident(context.session_id, reason, incident.fingerprint) for reason in reasons]
+        except sqlite3.Error:
+            return ToolResult("storage_error", error="The earlier ticket could not be verified.")
+        records = [dict(row) for row in rows if row is not None]
+        if len(records) > 1:
+            return ToolResult("ticket_ambiguous", {"tickets": records})
+        return ToolResult("ticket_found", records[0]) if records else ToolResult("ticket_not_found")
+
     def request_session_ticket_reviews(self, context: ToolContext) -> ToolResult:
         """Queue this session's open tickets through a server-only action outside the model tool registry."""
         try:
@@ -344,10 +366,7 @@ class BookingTools:
                 return ToolResult("escalated", dict(ticket))
 
             if incident.fingerprint:
-                ticket = self.db.execute(
-                    TICKET_RECORD + " WHERE session_id = ? AND reason = ? AND incident_key = ?",
-                    (context.session_id, args.reason, incident.fingerprint),
-                ).fetchone()
+                ticket = self._recorded_incident(context.session_id, args.reason, incident.fingerprint)
                 if ticket:
                     return ToolResult("escalation_exists", dict(ticket))
             if args.reason != "service_error" and not incident.separate_incident:
