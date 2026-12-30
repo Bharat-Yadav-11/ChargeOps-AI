@@ -90,3 +90,11 @@ CREATE TABLE IF NOT EXISTS escalation_tickets (
     idempotency_key TEXT NOT NULL,
     UNIQUE (session_id, idempotency_key)
 );
+
+CREATE TABLE IF NOT EXISTS booking_reschedules (
+    session_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    booking_id TEXT NOT NULL REFERENCES bookings(id),
+    target_slot TEXT NOT NULL REFERENCES availability_slots(id),
+    PRIMARY KEY (session_id, request_id)
+);
