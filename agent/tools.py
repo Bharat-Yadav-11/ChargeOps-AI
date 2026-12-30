@@ -283,6 +283,22 @@ class BookingTools:
             return ToolResult("ticket_not_found", error="No matching ticket belongs to this demo session.")
         return ToolResult("ticket_found", record)
 
+    def request_session_ticket_reviews(self, context: ToolContext) -> ToolResult:
+        """Queue this session's open tickets through a server-only action outside the model tool registry."""
+        try:
+            with self.lock, transaction(self.db):
+                self.db.execute(
+                    """UPDATE escalation_tickets SET status = 'pending_review', review_requested_at = ?
+                       WHERE session_id = ? AND status = 'open'""",
+                    (context.now.isoformat(), context.session_id),
+                )
+                tickets = [row for row in self.tickets_for_session(context.session_id) if row["status"] == "pending_review"]
+                if not tickets:
+                    return ToolResult("no_tickets_for_review")
+                return ToolResult("ticket_review_requested", {"tickets": tickets})
+        except sqlite3.Error:
+            return ToolResult("storage_error", error="The operations database could not save the ticket review requests.")
+
     def resolve_escalation_ticket(self, args: TicketLookup, context: ToolContext) -> ToolResult:
         grant = context.ticket_resolution
         if grant is None or grant.ticket_id != args.ticket_id or grant.action not in {"request_review", "operator_close"}:

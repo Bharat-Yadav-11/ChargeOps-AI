@@ -4,7 +4,7 @@ from typing import Literal
 
 from agent.schemas import TICKET_ID_PATTERN
 
-TicketAction = Literal["lookup", "update", "reported_resolution", "request_review"]
+TicketAction = Literal["lookup", "update", "reported_resolution", "request_review", "request_all_reviews"]
 REFERENCE = re.compile(r"\bTK-[\w-]*", re.IGNORECASE)
 TICKET_SELECTION = re.compile(
     r"\s*(?:(?:use|choose|select|ticket(?: id)?|the one(?: with id)?|it's)\s+)?TK-[\w-]+[.!]?\s*",
@@ -12,6 +12,12 @@ TICKET_SELECTION = re.compile(
 )
 TICKET_TOPIC = re.compile(r"\b(?:tickets?|escalations?|support cases?)\b", re.IGNORECASE)
 ISSUE_TOPIC = re.compile(r"\b(?:incident|issue|fault|problem|connector|charger|payment)\b", re.IGNORECASE)
+CLOSE_ALL = re.compile(
+    r"\s*(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:close|resolve)\s+all\s+"
+    r"(?:of\s+)?(?:(?:the|my|our)\s+)?(?:(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?"
+    r"(?:(?:open|unresolved|demo|support|escalation)\s+)*tickets(?:,?\s+please)?[.!?]?\s*",
+    re.IGNORECASE,
+)
 CLOSE = re.compile(
     r"\b(?:close|resolve)\s+(?:(?:my|the|this|that|our|original|open|existing|support|escalation|demo|technical)\s+)*"
     r"(?:ticket|incident|escalation|case|issue|problem|fault|it|TK-[\w-]+)\b"
@@ -61,6 +67,8 @@ def ticket_request(message: str, has_context: bool = False, pending: TicketActio
     action: TicketAction
     if ticket_topic and STATUS_CHECK.search(message) and STATUS_QUERY.search(message):
         action = "lookup"
+    elif CLOSE_ALL.fullmatch(message):
+        action = "request_all_reviews"
     elif CLOSE.search(message) and not (NEGATED_CLOSE.search(message) or QUESTION.search(message)):
         action = "request_review"
     elif references and pending and TICKET_SELECTION.fullmatch(message):

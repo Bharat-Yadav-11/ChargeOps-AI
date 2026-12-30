@@ -131,6 +131,60 @@ def test_ambiguous_request_asks_for_id_then_updates_only_selected_ticket(sandbox
     }
 
 
+def test_bulk_review_is_session_scoped_and_idempotent(sandbox):
+    tools, state = sandbox
+    targets = [ticket(tools, reason=reason) for reason in ("technical_fault", "payment_dispute", "service_error")]
+    finished = ticket(tools, reason="exceptional_request")
+    foreign = ticket(tools, "another-reviewer")
+    before_bookings = tools.session_records(SESSION)[0]
+    args = {"ticket_id": finished}
+    tools.execute("resolve_escalation_ticket", args, context(action="request_review", ticket_id=finished))
+    tools.execute("resolve_escalation_ticket", args, context(action="operator_close", ticket_id=finished))
+    agent, _ = start(sandbox)
+    first = agent.run(state, "close all the tickets")
+    assert first.outcome == Outcome.TICKET_REVIEW_REQUESTED and "3 tickets are pending review" in first.text
+    assert {row["ticket_id"] for row in first.data["tickets"]} == set(targets)
+    assert {row["status"] for row in first.data["tickets"]} == {"pending_review"}
+    assert not first.api_calls and len(first.activity) == 1
+    agent.clock = lambda: NOW + timedelta(hours=1)
+    repeat = agent.run(state, "Could you please resolve all of my tickets?")
+    assert repeat.outcome == first.outcome and repeat.data == first.data
+    timestamps = tools.db.execute(
+        "SELECT DISTINCT review_requested_at FROM escalation_tickets WHERE session_id = ? AND status = 'pending_review'",
+        (SESSION,),
+    ).fetchall()
+    assert [row[0] for row in timestamps] == [NOW.isoformat()]
+    all_bookings, all_tickets = tools.session_records(SESSION)
+    assert all_bookings == before_bookings
+    assert {row["ticket_id"]: row["status"] for row in all_tickets} == dict.fromkeys(targets, "pending_review") | {
+        finished: "resolved",
+    }
+    assert [(row["ticket_id"], row["status"]) for row in tools.tickets_for_session("another-reviewer")] == [(foreign, "open")]
+
+
+def test_bulk_review_rolls_back_on_storage_failure(sandbox):
+    tools, state = sandbox
+    ticket(tools)
+    ticket(tools, reason="payment_dispute")
+    tools.db.executescript("""
+        CREATE TRIGGER reject_payment_review BEFORE UPDATE ON escalation_tickets
+        WHEN NEW.reason = 'payment_dispute' AND NEW.status = 'pending_review'
+        BEGIN SELECT RAISE(FAIL, 'simulated review storage failure'); END;
+    """)
+    agent, _ = start(sandbox)
+    reply = agent.run(state, "Please resolve all the open tickets.")
+    assert reply.outcome == Outcome.ERROR and reply.activity[0].result.status == "storage_error"
+    assert [row["status"] for row in tools.tickets_for_session(SESSION)] == ["open", "open"]
+
+
+def test_bulk_review_with_no_matching_tickets_does_not_escalate(sandbox):
+    tools, state = sandbox
+    agent, _ = start(sandbox)
+    reply = agent.run(state, "Close all tickets.")
+    assert reply.outcome == Outcome.UNSUPPORTED_REQUEST and "no demo tickets" in reply.text
+    assert not reply.api_calls and tools.tickets_for_session(SESSION) == []
+
+
 @pytest.mark.parametrize("message", [
     "What is a damaged charging connector?",
     "What if the charger is smoking?",

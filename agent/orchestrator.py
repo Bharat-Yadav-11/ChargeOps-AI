@@ -295,6 +295,23 @@ class Agent:
         return result
 
     def _follow_ticket(self, request: TicketRequest, turn: Turn, conversation: Conversation) -> tuple[Outcome, str, dict]:
+        if request.action == "request_all_reviews":
+            conversation.pending_ticket_action = None
+            if turn.emergency:
+                return Outcome.NEEDS_CLARIFICATION, (
+                    "The reported immediate concern needs attention. Contact local emergency services directly if there is danger."
+                ), {}
+            started = monotonic()
+            result = self.tools.request_session_ticket_reviews(turn.context)
+            turn.activity.append(Activity("request_session_ticket_reviews", {}, result, (monotonic() - started) * 1000))
+            if result.status == "no_tickets_for_review":
+                return Outcome.UNSUPPORTED_REQUEST, "There are no demo tickets awaiting review in this session.", {}
+            if result.status != "ticket_review_requested":
+                return Outcome.ERROR, "The demo could not save the ticket review requests. Please try again.", {}
+            count = len(result.data["tickets"])
+            label = "1 ticket is" if count == 1 else f"{count} tickets are"
+            text = f"{label} pending review. Open Simulated operator review to review and close each ticket."
+            return Outcome.TICKET_REVIEW_REQUESTED, text, result.data
         if request.invalid_reference:
             conversation.pending_ticket_action = request.action
             return Outcome.NEEDS_CLARIFICATION, "Please enter the complete demo ticket ID.", {}
@@ -388,7 +405,7 @@ class Agent:
                                     preserve_pending=preserve_pending)
             if data and outcome in {Outcome.BOOKED, Outcome.RESCHEDULED}:
                 conversation.recent_booking = dict(data)
-            elif data and outcome in {Outcome.ESCALATED, Outcome.TICKET_FOUND, Outcome.TICKET_REVIEW_REQUESTED}:
+            elif data and "ticket_id" in data and outcome in {Outcome.ESCALATED, Outcome.TICKET_FOUND, Outcome.TICKET_REVIEW_REQUESTED}:
                 conversation.recent_ticket_id = data["ticket_id"]
             return Reply(request_id, outcome, text, tuple(turn.activity), data or {}, turn.requests, turn.api_calls,
                          turn.input_tokens, turn.output_tokens, turn.version, error,

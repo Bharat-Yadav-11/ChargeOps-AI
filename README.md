@@ -64,6 +64,8 @@ Open **Tool activity** under a response to inspect tool names, sanitized inputs 
 
 Ticket follow-ups are scoped to the current session. The customer can look up a ticket or request review. Statements that an issue is fixed show the persisted status. Closing a ticket requires the separate simulated operator action after a review request. An ambiguous request asks for a ticket ID. Repeated reports reuse an active ticket for the same incident type unless the customer reports a distinct incident. An exact replay returns its original ticket.
 
+“Close all the tickets” sends every open ticket in the current session for simulated review. The operator can then review and close each ticket individually.
+
 ## Demo policies
 
 Five fictional service zones, ten synthetic units, twelve supported EV models and twenty seed bookings run on a seven-day IST schedule starting the day the sandbox is seeded. Each one-hour slot starts at 10:00, 12:00, 16:00, 18:00 or 19:00. The two units in each zone support up to 25 and 40 kWh per slot. Booking energy must be between 5 and 40 kWh. Demo Sector 57 closes both slots tomorrow at 18:00, and Demo Greens has background reservations at that time. Use the seeded location labels or demo PINs and a specific EV, date, time and kWh. If the write guard cannot verify a phrasing, provide those details explicitly.
