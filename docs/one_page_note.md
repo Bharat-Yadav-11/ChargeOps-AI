@@ -10,7 +10,7 @@ The agent asks for missing details and waits for the customer to select an alter
 
 ### How well it works and how I measured it
 
-Thirty offline tests passed, including a competing reservation, reschedule rollback, session isolation, duplicate retries, and protection against model-generated confirmations. The test suite uses scripted responses to exercise the agent loop. I prepared ten development and thirty held-out scenarios. The evaluation verifier checks outcomes, persisted changes and tool activity at a controlled time. The hosted model's success rate, escalation accuracy and latency are pending a live run with an authorized key. Time savings are unmeasured. The benchmark pairs ten manual and agent runs on equivalent reset fixtures, and reports the difference in total processing time.
+Thirty-one offline tests passed, including a competing reservation, reschedule rollback, session isolation, duplicate retries, and protection against model-generated confirmations. The test suite uses scripted responses to exercise the agent loop. I prepared ten development and thirty held-out scenarios. The evaluation verifier checks outcomes, persisted changes and tool activity at a controlled time. The hosted model's success rate, escalation accuracy and latency are pending a live run with an authorized key. Time savings are unmeasured. The benchmark pairs ten manual and agent runs on equivalent reset fixtures, and reports the difference in total processing time.
 
 ### What I would delegate in my first six months
 

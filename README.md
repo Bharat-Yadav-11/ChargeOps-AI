@@ -73,7 +73,7 @@ python -m evaluation.run_eval --dataset held-out --live --output evaluation/resu
 
 Each scenario gets fresh SQLite data and a fixed IST clock. The verifier checks outcomes, tool evidence, persisted records and forbidden state changes. Reports distinguish failures, errors and skips and show safety checks, latency, request counts and provider-reported tokens. The process shares a rolling cap of 12 Gemini requests per minute and 400 per day. A demo session is capped at 24 turns and 100 API requests. These are application caps. Check the dedicated project's provider limits and avoid running evaluation alongside a public demo, since separate processes have separate local budgets. [Gemini rate limits](https://aistudio.google.com/docs/rate-limits)
 
-**Current evidence** — 30 offline tests passed. The 10 development and 30 held-out scenarios passed structural validation. Live agent success, latency, token usage and manual time savings are unmeasured. The [manual benchmark worksheet](docs/manual_benchmark.md) defines how to collect comparable timings.
+**Current evidence** — 31 offline tests passed. The 10 development and 30 held-out scenarios passed structural validation. Live agent success, latency, token usage and manual time savings are unmeasured. The [manual benchmark worksheet](docs/manual_benchmark.md) defines how to collect comparable timings.
 
 ## Deploy after publication approval
 

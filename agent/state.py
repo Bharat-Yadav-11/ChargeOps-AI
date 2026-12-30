@@ -7,7 +7,7 @@ from database.seed import VEHICLES, ZONES
 
 RESCHEDULE = re.compile(r"\b(?:reschedule|move|shift|rebook|push back|bring forward|change)\b", re.I)
 BOOK = re.compile(r"\b(?:book|schedule|reserve|arrange|set up|lock in)\b|\b(?:i(?:'d| would) like|i need|i want)\b.{0,35}\b(?:charging|charge|appointment|session)\b", re.I)
-READ_ONLY = re.compile(r"\b(?:availability|available|free slots?|check slots?|hypothetic\w*|see if|how (?:do|to|can) (?:i )?(?:book|reserve|schedule)|do not|don't|no need|without booking|just (?:check|tell|see|look|show)|only (?:check|tell|see|look|show)|if available|wondering if)\b", re.I)
+READ_ONLY = re.compile(r"\b(?:availability|available|free slots?|check slots?|hypothetic\w*|see if|what (?:if|would happen)|how (?:do|to|can) (?:i )?(?:book|reserve|schedule)|do not|don't|can't|cannot|won't|shouldn't|no need|without booking|just (?:check|tell|see|look|show)|only (?:check|tell|see|look|show)|if available|wondering if)\b", re.I)
 STOP = re.compile(r"\b(?:cancel|never mind|nevermind|forget it|hold off|stop|instead of booking)\b", re.I)
 ACCEPT = re.compile(r"\b(?:yes|accept|confirm|book|take|choose|pick|go ahead|works|fine|please use|let's do|i'll do)\b", re.I)
 OPTION = re.compile(r"\b(?:option\s*#?\s*([1-3])|(first|second|third)(?:\s+(?:option|slot|one))?)\b", re.I)

@@ -11,6 +11,7 @@ from agent.schemas import Outcome, ReservationGrant, ToolContext, ToolResult
 from agent.state import BOOK, READ_ONLY, RESCHEDULE, STOP, Conversation, Facts, Offer
 from agent.tools import TOOLS, BookingTools
 from database.db import INDIA, now_india
+from database.seed import ZONES
 
 MAX_TOOLS = 8
 MAX_MODEL_REQUESTS = 8
@@ -216,6 +217,12 @@ class Agent:
             "now_ist": now.isoformat(), "request_id": request_id,
             "conversation": [{"user": prior, "verified_reply": reply} for prior, reply in conversation.history],
             "customer_message": user,
+            "demo_zones": {label: pin for _, label, pin in ZONES},
+            "customer_evidence": {
+                "booking_intent": action,
+                "pins": sorted(facts.pins), "dates": sorted(facts.dates), "times_ist": sorted(facts.times),
+                "energy_kwh": sorted(facts.energies), "booking_ids": sorted(facts.bookings),
+            },
             "pending_offer": [item["starts_at"] for item in offer.result["slots"]] if offer else None,
             "accepted_slot": {**accepted, "energy_kwh": offer.result["energy_kwh"],
                               "vehicle_model": offer.result["vehicle_model"], "booking_id": offer.booking_id}

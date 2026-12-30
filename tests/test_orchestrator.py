@@ -78,6 +78,7 @@ def test_model_selected_actions_produce_committed_record(sandbox):
     "Book my Nexon EV for 15 kWh tomorrow at noon at 122011.",
     "Book my Nexon EV for 20 kWh tomorrow at 6 at 122011.",
     "Do not book my Nexon EV for 20 kWh tomorrow at noon at 122011.",
+    "I can't book my Nexon EV for 20 kWh tomorrow at noon at 122011.",
 ])
 def test_ungrounded_model_writes_are_blocked(sandbox, message):
     agent, state = start(sandbox, calls(("find_available_slots", SEARCH), ("create_booking", CREATE)),
@@ -95,6 +96,8 @@ def test_clarification_across_turns(sandbox):
     reply = agent.run(state, "Use PIN 122011.")
     assert reply.outcome == Outcome.BOOKED
     assert agent.model.contexts[1]["conversation"][0]["verified_reply"].endswith("parking zone.")
+    assert agent.model.contexts[1]["customer_evidence"]["dates"] == ["2026-12-31"]
+    assert agent.model.contexts[1]["demo_zones"]["Demo Sector 57 parking zone"] == "122011"
 
 
 def test_alternative_requires_a_specific_acceptance(sandbox):
