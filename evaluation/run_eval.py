@@ -11,7 +11,8 @@ from statistics import median
 from time import perf_counter
 
 from agent.orchestrator import Agent
-from agent.provider import DEFAULT_MODEL, Gemini
+from agent.provider import DEFAULT_MODEL
+from agent.router import DEFAULT_COOLDOWN, gemini_router
 from agent.schemas import Outcome
 from agent.state import Conversation
 from agent.tools import BookingTools
@@ -31,7 +32,7 @@ HELD_OUT_COUNTS = {
     "rescheduling": 4, "duplicate_or_failure": 4, "authorization": 2,
 }
 DB_KEYS = {"new_bookings", "moved_bookings", "new_tickets"}
-PROVIDER_BLOCKED = {"provider_configuration", "daily_budget"}
+PROVIDER_BLOCKED = {"provider_configuration", "daily_budget", "provider_daily_quota"}
 
 
 def load_dataset(dataset: str) -> tuple[dict, str]:
@@ -83,7 +84,9 @@ def run_case(case: dict, now: datetime, model) -> dict:
             if reply.outcome == Outcome.BOOKED and first_booking is None:
                 first_booking = reply.data.get("booking_id")
             turns.append({"expected": expected["outcome"], "seconds": seconds, "reply": asdict(reply), **verdict})
-            if reply.model_error in PROVIDER_BLOCKED:
+            if reply.model_error in PROVIDER_BLOCKED or (
+                reply.model_error == "models_unavailable" and reply.outcome == Outcome.ERROR
+            ):
                 return {"status": "error", "reason": reply.model_error, "turns": turns,
                         "seconds": perf_counter() - started}
     except Exception as exc:
@@ -128,6 +131,7 @@ def summarize(cases: list[dict]) -> dict:
         "p95_case_seconds": latencies[ceil(.95 * len(latencies)) - 1] if len(latencies) >= 20 else None,
         "gemini_api_calls": sum(turn["reply"]["api_calls"] for turn in turns),
         "model_requests": sum(turn["reply"]["model_requests"] for turn in turns),
+        "models_used": sorted({turn["reply"]["active_model"] for turn in turns if turn["reply"].get("active_model")}),
         "model_versions_reported": sorted({turn["reply"]["model_version"] for turn in turns if turn["reply"]["model_version"]}),
         "usage": usage, "manual_time_savings_percent": None,
     }
@@ -137,10 +141,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Validate and score synthetic ChargeOps cases.")
     parser.add_argument("--dataset", choices=("dev", "held-out", "fresh-held-out"), default="dev")
     parser.add_argument("--live", action="store_true", help="Make sequential requests to the configured Gemini project.")
+    parser.add_argument("--model-fallback", action="store_true", help="Enable fallback and label the run as routed.")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     default_reports = {"dev": "results-dev.json", "held-out": "results-regression.json", "fresh-held-out": "results-fresh.json"}
     output = args.output or PATH / default_reports[args.dataset]
+    if args.model_fallback and args.output is None:
+        output = output.with_stem(f"{output.stem}-routed")
     dataset, digest = load_dataset(args.dataset)
     if not args.live:
         print(f"Validated {len(dataset['cases'])} {args.dataset} cases. No model requests made. SHA-256 {digest}")
@@ -148,7 +155,18 @@ def main() -> int:
     key = os.getenv("GEMINI_API_KEY", "")
     if not key or key == "your_api_key":
         parser.error("Live evaluation requires an authorized GEMINI_API_KEY in the environment.")
-    model = Gemini(key, os.getenv("LLM_MODEL", DEFAULT_MODEL))
+    try:
+        cooldown = float(os.getenv("LLM_COOLDOWN_SECONDS", str(DEFAULT_COOLDOWN)))
+    except ValueError:
+        parser.error("LLM_COOLDOWN_SECONDS must be a positive number.")
+    try:
+        model = gemini_router(
+            key, os.getenv("LLM_MODEL", DEFAULT_MODEL),
+            os.getenv("LLM_FALLBACK_MODELS") if args.model_fallback else "none", cooldown,
+            gemma_verified=os.getenv("LLM_GEMMA_TOOL_VERIFIED", "false").strip().lower() == "true",
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     run_at = datetime.now(timezone.utc).isoformat()
     now = datetime.fromisoformat(dataset["clock"])
     results = []
@@ -157,11 +175,12 @@ def main() -> int:
         metadata = {key: case[key] for key in ("id", "category", "fixture", "autonomous_eligible")}
         result = {"status": "skipped", "reason": blocked} if blocked else run_case(case, now, model)
         results.append({**metadata, **result})
-        if result.get("reason") in PROVIDER_BLOCKED:
+        if result.get("reason") in PROVIDER_BLOCKED | {"models_unavailable"}:
             blocked = result["reason"]
         print(f"{case['id']} {result['status']}", flush=True)
     report = {
         "mode": "live", "run_at": run_at, "model": model.name, "dataset": args.dataset,
+        "model_priority": [candidate.name for candidate in model.models],
         "dataset_version": dataset["version"], "dataset_sha256": digest, "clock": dataset["clock"],
         "summary": summarize(results), "cases": results,
     }

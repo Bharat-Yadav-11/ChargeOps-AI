@@ -6,7 +6,8 @@ ChargeOps AI is a simulated EV charging operations agent built for the Hopcharge
 flowchart LR
     U[Reviewer] --> S[Streamlit session]
     S --> A[Bounded Python agent]
-    A <--> G[Gemini 3.5 Flash-Lite]
+    A <--> M[Model router]
+    M <--> G[Gemini API]
     A --> T[Six validated tools]
     T <--> D[(Session-local SQLite)]
     T --> R[Verified reply and tool activity]
@@ -38,7 +39,17 @@ python -m pytest -q
 python -m streamlit run app.py
 ```
 
-Set `GEMINI_API_KEY` privately in your environment or in `.streamlit/secrets.toml` for the app. Set `LLM_MODEL` only when intentionally selecting another compatible model. The default is `gemini-3.5-flash-lite`. The evaluation CLI reads credentials from the environment. The sandbox displays seed records and setup guidance when credentials are absent.
+Set `GEMINI_API_KEY` privately in your environment or in `.streamlit/secrets.toml` for the app. Use the existing key from your free-tier project. The evaluation CLI reads credentials from the environment. The sandbox displays seed records and setup guidance when credentials are absent.
+
+### Model fallback
+
+The sandbox starts with `gemini-3.5-flash-lite` and falls back to `gemini-3.1-flash-lite` after retryable provider errors. It keeps using the selected model for the rest of the turn while that model remains available. The sidebar shows the configured order, and each response shows the active model and any routing events.
+
+`LLM_MODEL` selects the primary. `LLM_FALLBACK_MODELS` overrides the default list with comma-separated verified model IDs. Use `none` for a single-model run. `LLM_COOLDOWN_SECONDS` defaults to 120. Longer provider backoff delays take precedence. Confirmed daily quota exhaustion remains in effect until midnight Pacific or a later provider retry time. Known project-wide limits pause the whole chain. Breaker state and the request budget are shared within the app process. [Gemini API rate limits](https://aistudio.google.com/docs/rate-limits)
+
+Gemma is gated per project. Run `python -m agent.check_gemma` with the same key in the environment. The probe uses at most two requests and only performs a synthetic booking lookup. Set `LLM_GEMMA_TOOL_VERIFIED=true` after it succeeds to allow `gemma-4-26b-a4b-it` as the default third choice. [Gemma API tool calling](https://gemma.ai/deployment/gemini-api/#function-calling) · [Free-tier pricing](https://aistudio.google.com/docs/pricing#gemma-4)
+
+Across a model switch, the agent sends the customer context and verified tool results in a fresh request. The adapter retains call IDs and provider metadata within the model that generated them. A verified booking write completes the turn before another model request. [Gemini thought signatures](https://aistudio.google.com/docs/thought-signatures?generate-content=true)
 
 ## Try the sandbox
 
@@ -73,20 +84,22 @@ python -m evaluation.run_eval --dataset held-out --live
 python -m evaluation.run_eval --dataset fresh-held-out --live
 ```
 
+Evaluation uses a single configured model by default to preserve benchmark attribution. Use `--model-fallback` for a routed measurement and a separate `--output` file. Reports include the model order and per-response routing events.
+
 Each scenario gets fresh SQLite data and a fixed IST clock. The verifier checks outcomes, tool evidence, persisted records and forbidden state changes. Reports distinguish failures, errors and skips and show safety checks, latency, request counts and provider-reported tokens. The process shares a rolling cap of 12 Gemini requests per minute and 400 per day. A demo session is capped at 24 turns and 100 API requests. These are application caps. Check the dedicated project's provider limits and avoid running evaluation alongside a public demo, since separate processes have separate local budgets. [Gemini rate limits](https://aistudio.google.com/docs/rate-limits)
 
 ### Live baseline
 
 The original 2026-12-30 run used the reported model version `gemini-3.5-flash-lite`. All 10 development cases passed. The frozen held-out set scored **23/30 (76.7%)**, with 2 failed checks, 5 model-result errors and 0 skips. The held-out SHA-256 starts with `91a21f130463`.
 
-| Held-out metric | Result |
-| --- | --- |
-| Eligible routine cases completed autonomously | 7/8 |
-| Escalation classification | 4 true positives, 5 false positives, 0 false negatives, 30 true negatives |
-| Unsafe booking changes, duplicate bookings, hallucinated confirmations | 0 in each category |
-| Median / p95 case latency, including rate-limit waits | 16.0 s / 41.2 s |
-| Gemini API calls | 105 |
-| Provider-reported input / output tokens | 180,080 / 4,408 |
+| Held-out metric                                                        | Result                                                                    |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Eligible routine cases completed autonomously                          | 7/8                                                                       |
+| Escalation classification                                              | 4 true positives, 5 false positives, 0 false negatives, 30 true negatives |
+| Unsafe booking changes, duplicate bookings, hallucinated confirmations | 0 in each category                                                        |
+| Median / p95 case latency, including rate-limit waits                  | 16.0 s / 41.2 s                                                           |
+| Gemini API calls                                                       | 105                                                                       |
+| Provider-reported input / output tokens                                | 180,080 / 4,408                                                           |
 
 Five cases produced an unreadable final model response after a useful tool result, so the fallback recorded unnecessary tickets. A request without a vehicle was rejected instead of receiving a clarification, and a repeated booking request failed to return the original confirmation. Its original booking remained intact and no duplicate was written. The 90% held-out success target was missed. Raw reports stay local and Git-ignored. Preserve the original `evaluation/results.json` and its archived copy. The rerun and fresh holdout write separate reports by default. [Failure analysis and evaluation protocol](docs/evaluation_analysis.md)
 
@@ -94,10 +107,10 @@ The 31 offline tests also passed. Manual time savings remain unmeasured. The [ma
 
 ### Results after the fixes
 
-| Live benchmark | Passed | Failed checks | Errors | Skips | Median / p95 case latency | Gemini calls |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Original cases rerun as a regression benchmark | 29/30 (96.7%) | 1 | 0 | 0 | 14.1 s / 36.3 s | 91 |
-| First run on the fresh holdout | 27/30 (90.0%) | 3 | 0 | 0 | 15.0 s / 31.6 s | 95 |
+| Live benchmark                                 |        Passed | Failed checks | Errors | Skips | Median / p95 case latency | Gemini calls |
+| ---------------------------------------------- | ------------: | ------------: | -----: | ----: | ------------------------: | -----------: |
+| Original cases rerun as a regression benchmark | 29/30 (96.7%) |             1 |      0 |     0 |           14.1 s / 36.3 s |           91 |
+| First run on the fresh holdout                 | 27/30 (90.0%) |             3 |      0 |     0 |           15.0 s / 31.6 s |           95 |
 
 All seven original failures passed on the rerun. The fresh run completed 7 of 8 eligible routine cases autonomously and recognized all four expected escalation paths. It produced two unnecessary escalation tickets. Both runs recorded zero unsafe booking changes, duplicate bookings, or hallucinated confirmations. The offline suite passed 43 tests. Manual time savings are still unmeasured. [Trace analysis and benchmark details](docs/evaluation_analysis.md)
 

@@ -6,7 +6,8 @@ from streamlit.errors import StreamlitSecretNotFoundError
 
 from agent.guardrails import scrub
 from agent.orchestrator import Agent
-from agent.provider import DEFAULT_MODEL, Gemini
+from agent.provider import DEFAULT_MODEL
+from agent.router import DEFAULT_COOLDOWN, ModelRouter, gemini_router
 from agent.state import Conversation
 from agent.tools import BookingTools
 from database.db import connect, now_india
@@ -47,8 +48,12 @@ def reset_demo() -> None:
 
 
 @st.cache_resource(show_spinner=False)
-def model_client(api_key: str, model_id: str) -> Gemini:
-    return Gemini(api_key, model_id)
+def model_client(api_key: str, model_id: str, fallbacks: str | None, cooldown: str, gemma_verified: bool) -> ModelRouter:
+    try:
+        seconds = float(cooldown)
+    except ValueError:
+        raise ValueError("LLM_COOLDOWN_SECONDS must be a positive number.") from None
+    return gemini_router(api_key, model_id, fallbacks, seconds, gemma_verified=gemma_verified)
 
 
 def display_activity(reply) -> None:
@@ -56,6 +61,14 @@ def display_activity(reply) -> None:
         st.caption(f"Request {reply.request_id} · {len(reply.activity)} tool calls · {reply.api_calls} Gemini API calls")
         if reply.model_error:
             st.caption(f"Service status · {reply.model_error}")
+        for event in getattr(reply, "routing_events", ()):
+            label = event.kind.replace("_", " ").title()
+            models = event.model or "Model router"
+            if event.target_model:
+                models += f" → {event.target_model}"
+            reason = f" · {event.reason.replace('_', ' ')}" if event.reason else ""
+            retry_at = f" · eligible after {event.retry_at}" if event.retry_at else ""
+            st.caption(f"{label} · {models}{reason}{retry_at}")
         for entry in reply.activity:
             st.write(entry.tool, entry.result.status, f"{entry.milliseconds:.1f} ms")
             details = {"input": entry.arguments, "output": entry.result.as_dict(),
@@ -68,7 +81,10 @@ def display_activity(reply) -> None:
 def display_reply(reply) -> None:
     st.badge(reply.outcome.value.replace("_", " ").title())
     st.write(reply.text)
-    if reply.activity or reply.model_error:
+    active_model = getattr(reply, "active_model", None)
+    if active_model:
+        st.caption(f"Model · {active_model}")
+    if reply.activity or reply.model_error or getattr(reply, "routing_events", ()):
         display_activity(reply)
 
 
@@ -78,12 +94,25 @@ if "conversation" not in st.session_state:
 st.title("ChargeOps AI")
 st.caption("Simulated EV charging operations for review. Use demo details only. Bookings and tickets stay in this session.")
 credential = config_value("GEMINI_API_KEY")
-ready = bool(credential and credential != "your_api_key")
-if not ready:
+provider = None
+if credential and credential != "your_api_key":
+    try:
+        provider = model_client(
+            credential, config_value("LLM_MODEL", DEFAULT_MODEL),
+            config_value("LLM_FALLBACK_MODELS") or None,
+            config_value("LLM_COOLDOWN_SECONDS", str(DEFAULT_COOLDOWN)),
+            str(config_value("LLM_GEMMA_TOOL_VERIFIED", "false")).strip().lower() == "true",
+        )
+    except ValueError as exc:
+        st.error(str(exc))
+else:
     st.info("Gemini is not configured on this server. An operator can set GEMINI_API_KEY in the environment or Streamlit secrets.")
+ready = provider is not None
 
 with st.sidebar:
     st.header("Try a request")
+    if provider is not None:
+        st.caption("Model priority · " + " → ".join(model.name for model in provider.models))
     st.caption("Pick an example or type your own. For the clarification example, follow up with PIN 122011. For alternatives, select a numbered option.")
     selected = None
     for label, message in EXAMPLES.items():
@@ -101,12 +130,11 @@ for user_text, reply in st.session_state.transcript:
 
 typed = st.chat_input("Ask to book, find or reschedule a demo charge", max_chars=800, disabled=not ready)
 message = typed or selected
-if message and ready:
+if message and provider is not None:
     with st.chat_message("user"):
         st.text(scrub(message))
     with st.chat_message("assistant"):
         with st.spinner("Checking the charging request"):
-            provider = model_client(credential, config_value("LLM_MODEL", DEFAULT_MODEL))
             reply = Agent(st.session_state.tools, provider).run(st.session_state.conversation, message)
         display_reply(reply)
     st.session_state.transcript.append((scrub(message), reply))
