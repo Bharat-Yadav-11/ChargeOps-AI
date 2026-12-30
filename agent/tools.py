@@ -7,12 +7,12 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
-from agent.guardrails import scrub
 from agent.schemas import (
     Arguments, Availability, BookingLookup, CreateBooking, Escalation, RescheduleBooking,
     Serviceability, ToolContext, ToolResult,
 )
 from database.db import transaction
+from database.vehicle_names import vehicle_name_key, vehicle_name_keys
 
 
 @dataclass(frozen=True)
@@ -81,11 +81,21 @@ class BookingTools:
             return ToolResult("storage_error", error="The operations database is unavailable.")
 
     def vehicle(self, name: str) -> sqlite3.Row | None:
-        return self.db.execute(
-            """SELECT v.id, v.model FROM vehicle_aliases a JOIN vehicles v ON v.id = a.vehicle_id
-               WHERE a.alias = ? AND v.supported = 1""",
-            (scrub(name).casefold(),),
-        ).fetchone()
+        key = vehicle_name_key(name)
+        rows = self.db.execute(
+            """SELECT v.id, v.model, v.supported, a.alias FROM vehicles v
+               LEFT JOIN vehicle_aliases a ON a.vehicle_id = v.id"""
+        )
+        matches = {}
+        for row in rows:
+            aliases = (row["alias"],) if row["alias"] else ()
+            if key in vehicle_name_keys(row["model"], aliases):
+                matches[row["id"]] = row
+        if len(matches) == 1:
+            vehicle = next(iter(matches.values()))
+            if vehicle["supported"]:
+                return vehicle
+        return None
 
     def check_serviceability(self, args: Serviceability, context: ToolContext) -> ToolResult:
         zone = self.db.execute(

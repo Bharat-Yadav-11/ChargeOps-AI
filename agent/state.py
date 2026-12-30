@@ -1,9 +1,11 @@
+from collections.abc import Collection
 from dataclasses import dataclass, field, fields
 from datetime import date, datetime, time, timedelta
 import re
 
 from agent.schemas import Outcome
 from database.seed import VEHICLES, ZONES
+from database.vehicle_names import vehicle_name_key, vehicle_name_keys
 
 RESCHEDULE = re.compile(r"\b(?:reschedule|move|shift|rebook|push back|bring forward|change)\b", re.I)
 BOOK = re.compile(r"\b(?:book|schedule|reserve|arrange|set up|lock in)\b|\b(?:i(?:'d| would) like|i need|i want)\b.{0,35}\b(?:charging|charge|appointment|session)\b", re.I)
@@ -29,16 +31,19 @@ WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", 
 ZONE_ALIASES = {label.casefold(): pin for _, label, pin in ZONES}
 ZONE_ALIASES.update({label.casefold().removesuffix(" parking zone"): pin for _, label, pin in ZONES})
 ZONE_ALIASES.update({label.casefold().removeprefix("demo ").removesuffix(" parking zone"): pin for _, label, pin in ZONES[:1]})
-VEHICLE_ALIASES = {alias.casefold(): key for key, label, aliases in VEHICLES for alias in (label, *aliases)}
+VEHICLE_ALIASES: dict[str, set[str]] = {}
+for vehicle_id, label, aliases in VEHICLES:
+    for alias in vehicle_name_keys(label, aliases):
+        VEHICLE_ALIASES.setdefault(alias, set()).add(vehicle_id)
 
 
-def _mentioned(text: str, aliases: dict[str, str]) -> frozenset[str]:
+def _mentioned(text: str, aliases: Collection[str]) -> set[str]:
     matches = set()
-    for alias in sorted(aliases, key=len, reverse=True):
+    for alias in sorted(aliases, key=lambda name: (-len(name), name)):
         text, found = re.subn(rf"(?<!\w){re.escape(alias)}(?!\w)", " ", text)
         if found:
-            matches.add(aliases[alias])
-    return frozenset(matches)
+            matches.add(alias)
+    return matches
 
 
 def _dates(message: str, today: date) -> frozenset[str]:
@@ -84,9 +89,12 @@ class Facts:
     @classmethod
     def extract(cls, message: str, now: datetime):
         text = message.casefold()
+        zones = _mentioned(text, ZONE_ALIASES)
+        vehicles = _mentioned(vehicle_name_key(text), VEHICLE_ALIASES)
         return cls(
-            frozenset(PIN.findall(text)) | _mentioned(text, ZONE_ALIASES),
-            _mentioned(text, VEHICLE_ALIASES), _dates(text, now.date()), _times(text),
+            frozenset(PIN.findall(text)) | frozenset(ZONE_ALIASES[alias] for alias in zones),
+            frozenset(key for alias in vehicles for key in VEHICLE_ALIASES[alias]),
+            _dates(text, now.date()), _times(text),
             frozenset(float(value) for value in ENERGY.findall(text)),
             frozenset(part.upper() for part in BOOKING_ID.findall(text)),
         )
@@ -95,13 +103,13 @@ class Facts:
         return Facts(*(getattr(latest, item.name) or getattr(self, item.name) for item in fields(self)))
 
     def mentions_vehicle(self, proposed: str, customer_messages: tuple[str, ...]) -> bool:
-        name = " ".join(proposed.casefold().split())
+        name = vehicle_name_key(proposed)
         if not name or name in {"unknown", "n/a", "unspecified", "not provided", "ev", "electric vehicle"}:
             return False
         known = VEHICLE_ALIASES.get(name)
         if known:
-            return self.vehicles == {known}
-        return any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", message.casefold())
+            return len(known) == 1 and self.vehicles == known
+        return any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", vehicle_name_key(message))
                    for message in customer_messages)
 
     @classmethod

@@ -13,7 +13,7 @@ from agent.schemas import Outcome, ReservationGrant, ToolContext, ToolResult
 from agent.state import ACCEPT, BOOK, READ_ONLY, REPEAT_BOOK, RESCHEDULE, STOP, Conversation, Facts, Offer
 from agent.tools import TOOLS, BookingTools
 from database.db import INDIA, now_india
-from database.seed import ZONES
+from database.seed import VEHICLES, ZONES
 
 MAX_TOOLS = 8
 MAX_MODEL_REQUESTS = 8
@@ -310,6 +310,7 @@ class Agent:
             "demo_zones": {label: pin for _, label, pin in ZONES},
             "customer_evidence": {
                 "booking_intent": action,
+                "vehicle_models": [name for key, name, _ in VEHICLES if key in facts.vehicles],
                 "pins": sorted(facts.pins), "dates": sorted(facts.dates), "times_ist": sorted(facts.times),
                 "energy_kwh": sorted(facts.energies), "booking_ids": sorted(facts.bookings),
             },
