@@ -1,0 +1,145 @@
+from dataclasses import dataclass, field, fields
+from datetime import date, datetime, time, timedelta
+import re
+
+from agent.schemas import Outcome
+from database.seed import VEHICLES, ZONES
+
+RESCHEDULE = re.compile(r"\b(?:reschedule|move|shift|rebook|push back|bring forward|change)\b", re.I)
+BOOK = re.compile(r"\b(?:book|schedule|reserve|arrange|set up|lock in)\b|\b(?:i(?:'d| would) like|i need|i want)\b.{0,35}\b(?:charging|charge|appointment|session)\b", re.I)
+READ_ONLY = re.compile(r"\b(?:availability|available|free slots?|check slots?|hypothetic\w*|how (?:do|to|can) (?:i )?(?:book|reserve|schedule)|do not|don't|no need|without booking|just (?:check|tell|see|look|show)|only (?:check|tell|see|look|show)|if available|wondering if)\b", re.I)
+STOP = re.compile(r"\b(?:cancel|never mind|nevermind|forget it|hold off|stop|instead of booking)\b", re.I)
+ACCEPT = re.compile(r"\b(?:yes|accept|confirm|book|take|choose|pick|go ahead|works|fine|please use|let's do|i'll do)\b", re.I)
+OPTION = re.compile(r"\b(?:option\s*#?\s*([1-3])|(first|second|third)(?:\s+(?:option|slot|one))?)\b", re.I)
+PIN = re.compile(r"\b[1-9][0-9]{5}\b")
+ENERGY = re.compile(r"(?<![\w.+-])(\d+(?:\.\d+)?)\s*(?:kwh|kilowatt[ -]?hours?)\b", re.I)
+BOOKING_ID = re.compile(r"\bCO-(?:DEMO-[0-9]{3}|SEED-[0-9]{3}|[A-F0-9]{12})\b", re.I)
+OTHER_TIME_ZONE = re.compile(r"\b(?:UTC|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT|CET|CEST|JST|BST)\b|\bUTC[+-]", re.I)
+CLOCK_TIME = re.compile(
+    r"(?<![\w:])(?:(\d{1,2})(?::([0-5]\d))?\s*(a\.?m\.?|p\.?m\.?)|([01]?\d|2[0-3]):([0-5]\d))(?![\w:])",
+    re.I,
+)
+BARE_TIME = re.compile(r"\b(?:at|to|for|around)\s+(\d{1,2})(?![\d:]|\s+(?:kwh|a\.?m\.?|p\.?m\.?))\b", re.I)
+RELATIVE_DAY = re.compile(r"\b(day after tomorrow|tomorrow|today|yesterday)\b")
+WEEKDAY = re.compile(r"\b(?:(this|next)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b")
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+# These aliases prove that a write matches customer-supplied synthetic details.
+ZONE_ALIASES = {label.casefold(): pin for _, label, pin in ZONES}
+ZONE_ALIASES.update({label.casefold().removesuffix(" parking zone"): pin for _, label, pin in ZONES})
+ZONE_ALIASES.update({label.casefold().removeprefix("demo ").removesuffix(" parking zone"): pin for _, label, pin in ZONES[:1]})
+VEHICLE_ALIASES = {alias.casefold(): key for key, label, aliases in VEHICLES for alias in (label, *aliases)}
+
+
+def _mentioned(text: str, aliases: dict[str, str]) -> frozenset[str]:
+    matches = set()
+    for alias in sorted(aliases, key=len, reverse=True):
+        text, found = re.subn(rf"(?<!\w){re.escape(alias)}(?!\w)", " ", text)
+        if found:
+            matches.add(aliases[alias])
+    return frozenset(matches)
+
+
+def _dates(message: str, today: date) -> frozenset[str]:
+    days = set(re.findall(r"\b\d{4}-\d{2}-\d{2}\b", message))
+    offsets = {"yesterday": -1, "today": 0, "tomorrow": 1, "day after tomorrow": 2}
+    days.update((today + timedelta(days=offsets[word])).isoformat() for word in RELATIVE_DAY.findall(message))
+    for modifier, weekday in WEEKDAY.findall(message):
+        distance = (WEEKDAYS.index(weekday) - today.weekday()) % 7
+        if modifier == "next" and distance == 0:
+            distance = 7
+        days.add((today + timedelta(days=distance)).isoformat())
+    return frozenset(days)
+
+
+def _times(message: str) -> frozenset[str]:
+    if OTHER_TIME_ZONE.search(message):
+        return frozenset({"confirm IST"})
+    times = set()
+    for hour, minute, suffix, military_hour, military_minute in CLOCK_TIME.findall(message):
+        if suffix and 1 <= int(hour) <= 12:
+            h = int(hour) % 12 + (12 if suffix.startswith("p") else 0)
+            times.add(time(h, int(minute or 0)).strftime("%H:%M"))
+        if military_hour:
+            times.add(time(int(military_hour), int(military_minute)).strftime("%H:%M"))
+    if re.search(r"\bnoon\b", message):
+        times.add("12:00")
+    for hour in BARE_TIME.findall(CLOCK_TIME.sub(" ", message)):
+        if 1 <= int(hour) <= 12:
+            # An unqualified 6 could be AM or PM. Retain the ambiguity for the write gate.
+            times.update({f"{int(hour) % 12:02}:00", f"{int(hour) % 12 + 12:02}:00"})
+    return frozenset(times)
+
+
+@dataclass(frozen=True)
+class Facts:
+    pins: frozenset[str] = frozenset()
+    vehicles: frozenset[str] = frozenset()
+    dates: frozenset[str] = frozenset()
+    times: frozenset[str] = frozenset()
+    energies: frozenset[float] = frozenset()
+    bookings: frozenset[str] = frozenset()
+
+    @classmethod
+    def extract(cls, message: str, now: datetime):
+        text = message.casefold()
+        return cls(
+            frozenset(PIN.findall(text)) | _mentioned(text, ZONE_ALIASES),
+            _mentioned(text, VEHICLE_ALIASES), _dates(text, now.date()), _times(text),
+            frozenset(float(value) for value in ENERGY.findall(text)),
+            frozenset(part.upper() for part in BOOKING_ID.findall(text)),
+        )
+
+    def refine(self, latest: "Facts") -> "Facts":
+        return Facts(*(getattr(latest, item.name) or getattr(self, item.name) for item in fields(self)))
+
+
+@dataclass(frozen=True)
+class Offer:
+    result: dict
+    action: str | None
+    booking_id: str | None
+
+    def selected(self, message: str, latest: Facts) -> dict | None:
+        if not ACCEPT.search(message) or STOP.search(message) or READ_ONLY.search(message):
+            return None
+        if latest.pins and latest.pins != {self.result["pincode"]}:
+            return None
+        if latest.vehicles and latest.vehicles != {self.result["vehicle_id"]}:
+            return None
+        if latest.energies and latest.energies != {self.result["energy_kwh"]}:
+            return None
+        if latest.bookings and latest.bookings != {self.booking_id}:
+            return None
+        choices = self.result["slots"]
+        indices = {int(number) if number else ("first", "second", "third").index(word.lower()) + 1
+                   for number, word in OPTION.findall(message)}
+        selected = []
+        for index, item in enumerate(choices, 1):
+            start = datetime.fromisoformat(item["starts_at"])
+            if indices and indices != {index}:
+                continue
+            if latest.dates and latest.dates != {start.date().isoformat()}:
+                continue
+            if latest.times and latest.times != {start.strftime("%H:%M")}:
+                continue
+            selected.append(item)
+        return selected[0] if len(selected) == 1 else None
+
+
+@dataclass
+class Conversation:
+    session_id: str
+    history: list[tuple[str, str]] = field(default_factory=list)
+    facts: Facts = field(default_factory=Facts)
+    action: str | None = None
+    offer: Offer | None = None
+    turns: int = 0
+    api_calls: int = 0
+
+    def finish(self, user: str, reply: str, outcome: Outcome, facts: Facts, action: str | None, offer: Offer | None):
+        self.history = (self.history + [(user, reply)])[-4:]
+        pending = outcome == Outcome.NEEDS_CLARIFICATION or offer is not None
+        self.facts = facts if pending else Facts()
+        self.action = action if pending else None
+        self.offer = offer

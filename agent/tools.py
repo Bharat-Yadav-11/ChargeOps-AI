@@ -125,10 +125,21 @@ class BookingTools:
             choices = list(by_time.values())[:3]
         for slot in choices:
             del slot["open"]
+        existing = self._matching_booking(context.session_id, eligibility.data["vehicle_id"], args.pincode,
+                                          args.energy_kwh, requested.isoformat())
         return ToolResult("exact" if exact else ("alternatives" if choices else "unavailable"), {
             **eligibility.data, "requested_start": requested.isoformat(),
             "energy_kwh": args.energy_kwh, "slots": choices,
+            "existing_booking": existing,
         })
+
+    def _matching_booking(self, session_id: str, vehicle_id: str, pin: str, energy: float, starts_at: str) -> dict | None:
+        row = self.db.execute(
+            BOOKING_RECORD + """ WHERE b.session_id = ? AND b.status = 'confirmed' AND
+                b.vehicle_id = ? AND b.location = ? AND b.energy_kwh = ? AND s.starts_at = ?""",
+            (session_id, vehicle_id, pin, energy, starts_at),
+        ).fetchone()
+        return dict(row) if row else None
 
     def _owned_booking(self, booking_id: str, session_id: str) -> dict | None:
         row = self.db.execute(
@@ -168,13 +179,11 @@ class BookingTools:
                 return service
             if service.data["vehicle_id"] != grant.vehicle_id:
                 return ToolResult("authorization_required", error="The EV must match the approved request.")
-            duplicate = self.db.execute(
-                BOOKING_RECORD + """ WHERE b.session_id = ? AND b.status = 'confirmed' AND
-                   b.vehicle_id = ? AND b.location = ? AND b.energy_kwh = ? AND s.starts_at = ?""",
-                (context.session_id, grant.vehicle_id, grant.pincode, grant.energy_kwh, grant.starts_at),
-            ).fetchone()
+            duplicate = self._matching_booking(
+                context.session_id, grant.vehicle_id, grant.pincode, grant.energy_kwh, grant.starts_at,
+            )
             if duplicate:
-                return ToolResult("booked", dict(duplicate))
+                return ToolResult("booked", duplicate)
             used = self.db.execute(
                 "SELECT 1 FROM bookings WHERE session_id = ? AND idempotency_key = ?",
                 (context.session_id, context.request_id),
