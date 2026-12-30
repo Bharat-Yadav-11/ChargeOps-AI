@@ -20,6 +20,18 @@ def test_datasets_have_frozen_categories_and_explicit_expectations():
     }
 
 
+def test_fresh_dataset_is_separate_and_uses_a_different_seed_date():
+    dev, _ = load_dataset("dev")
+    original, original_digest = load_dataset("held-out")
+    fresh, fresh_digest = load_dataset("fresh-held-out")
+    assert len(fresh["cases"]) == 30 and fresh["clock"] != original["clock"]
+    assert fresh_digest != original_digest
+    prior_ids = {case["id"] for data in (dev, original) for case in data["cases"]}
+    prior_messages = {turn["message"] for data in (dev, original) for case in data["cases"] for turn in case["turns"]}
+    assert not (prior_ids & {case["id"] for case in fresh["cases"]})
+    assert not (prior_messages & {turn["message"] for case in fresh["cases"] for turn in case["turns"]})
+
+
 def test_fixture_verifier_scores_persisted_effect_and_rejects_hallucination():
     model = ScriptedModel([ModelTurn(calls=(Call("find_available_slots", SEARCH), Call("create_booking", CREATE)))])
     case = load_dataset("dev")[0]["cases"][0]

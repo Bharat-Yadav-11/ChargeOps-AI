@@ -35,7 +35,7 @@ PROVIDER_BLOCKED = {"provider_configuration", "daily_budget"}
 
 
 def load_dataset(dataset: str) -> tuple[dict, str]:
-    name = "dev_cases.json" if dataset == "dev" else "test_cases.json"
+    name = {"dev": "dev_cases.json", "held-out": "test_cases.json", "fresh-held-out": "fresh_cases.json"}[dataset]
     content = (PATH / name).read_bytes()
     data = json.loads(content)
     fixed_now = datetime.fromisoformat(data["clock"])
@@ -45,7 +45,7 @@ def load_dataset(dataset: str) -> tuple[dict, str]:
     expected_count = 10 if dataset == "dev" else 30
     if len(cases) != expected_count or len({case["id"] for case in cases}) != len(cases):
         raise ValueError(f"Expected {expected_count} unique scenario IDs.")
-    if dataset == "held-out" and Counter(case["category"] for case in cases) != HELD_OUT_COUNTS:
+    if dataset != "dev" and Counter(case["category"] for case in cases) != HELD_OUT_COUNTS:
         raise ValueError("Held-out category distribution differs from the approved design.")
     for case in cases:
         if case["fixture"] not in FIXTURES or not case["turns"]:
@@ -135,10 +135,12 @@ def summarize(cases: list[dict]) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Validate and score synthetic ChargeOps cases.")
-    parser.add_argument("--dataset", choices=("dev", "held-out"), default="dev")
+    parser.add_argument("--dataset", choices=("dev", "held-out", "fresh-held-out"), default="dev")
     parser.add_argument("--live", action="store_true", help="Make sequential requests to the configured Gemini project.")
-    parser.add_argument("--output", type=Path, default=PATH / "results.json")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    default_reports = {"dev": "results-dev.json", "held-out": "results-regression.json", "fresh-held-out": "results-fresh.json"}
+    output = args.output or PATH / default_reports[args.dataset]
     dataset, digest = load_dataset(args.dataset)
     if not args.live:
         print(f"Validated {len(dataset['cases'])} {args.dataset} cases. No model requests made. SHA-256 {digest}")
@@ -163,7 +165,7 @@ def main() -> int:
         "dataset_version": dataset["version"], "dataset_sha256": digest, "clock": dataset["clock"],
         "summary": summarize(results), "cases": results,
     }
-    args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report["summary"], indent=2))
     return 0 if report["summary"]["passed"] == len(results) else 1
 
