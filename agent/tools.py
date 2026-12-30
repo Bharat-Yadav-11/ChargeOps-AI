@@ -182,6 +182,8 @@ class BookingTools:
             duplicate = self._matching_booking(
                 context.session_id, grant.vehicle_id, grant.pincode, grant.energy_kwh, grant.starts_at,
             )
+            if grant.replay_booking_id and (not duplicate or duplicate["booking_id"] != grant.replay_booking_id):
+                return ToolResult("booking_not_found", error="The original booking no longer matches this request.")
             if duplicate:
                 return ToolResult("booked", duplicate)
             used = self.db.execute(

@@ -8,6 +8,7 @@ from database.seed import VEHICLES, ZONES
 RESCHEDULE = re.compile(r"\b(?:reschedule|move|shift|rebook|push back|bring forward|change)\b", re.I)
 BOOK = re.compile(r"\b(?:book|schedule|reserve|arrange|set up|lock in)\b|\b(?:i(?:'d| would) like|i need|i want)\b.{0,35}\b(?:charging|charge|appointment|session)\b", re.I)
 READ_ONLY = re.compile(r"\b(?:availability|available|free slots?|check slots?|hypothetic\w*|see if|what (?:if|would happen)|how (?:do|to|can) (?:i )?(?:book|reserve|schedule)|do not|don't|can't|cannot|won't|shouldn't|no need|without booking|just (?:check|tell|see|look|show)|only (?:check|tell|see|look|show)|if available|wondering if)\b", re.I)
+REPEAT_BOOK = re.compile(r"\b(?:repeat|retry|resubmit)\b.{0,65}\b(?:booking|reservation|request)\b", re.I)
 STOP = re.compile(r"\b(?:cancel|never mind|nevermind|forget it|hold off|stop|instead of booking)\b", re.I)
 ACCEPT = re.compile(r"\b(?:yes|accept|confirm|book|take|choose|pick|go ahead|works|fine|please use|let's do|i'll do)\b", re.I)
 OPTION = re.compile(r"\b(?:option\s*#?\s*([1-3])|(first|second|third)(?:\s+(?:option|slot|one))?)\b", re.I)
@@ -93,6 +94,25 @@ class Facts:
     def refine(self, latest: "Facts") -> "Facts":
         return Facts(*(getattr(latest, item.name) or getattr(self, item.name) for item in fields(self)))
 
+    def mentions_vehicle(self, proposed: str, customer_messages: tuple[str, ...]) -> bool:
+        name = " ".join(proposed.casefold().split())
+        if not name or name in {"unknown", "n/a", "unspecified", "not provided", "ev", "electric vehicle"}:
+            return False
+        known = VEHICLE_ALIASES.get(name)
+        if known:
+            return self.vehicles == {known}
+        return any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", message.casefold())
+                   for message in customer_messages)
+
+    @classmethod
+    def from_booking(cls, record: dict) -> "Facts":
+        start = datetime.fromisoformat(record["starts_at"])
+        return cls(
+            frozenset({record["pincode"]}), frozenset({record["vehicle_id"]}),
+            frozenset({start.date().isoformat()}), frozenset({start.strftime("%H:%M")}),
+            frozenset({record["energy_kwh"]}), frozenset({record["booking_id"]}),
+        )
+
 
 @dataclass(frozen=True)
 class Offer:
@@ -134,12 +154,16 @@ class Conversation:
     facts: Facts = field(default_factory=Facts)
     action: str | None = None
     offer: Offer | None = None
+    pending_messages: tuple[str, ...] = ()
+    recent_booking: dict | None = None
     turns: int = 0
     api_calls: int = 0
 
-    def finish(self, user: str, reply: str, outcome: Outcome, facts: Facts, action: str | None, offer: Offer | None):
+    def finish(self, user: str, reply: str, outcome: Outcome, facts: Facts, action: str | None,
+               offer: Offer | None, customer_messages: tuple[str, ...]):
         self.history = (self.history + [(user, reply)])[-4:]
         pending = outcome == Outcome.NEEDS_CLARIFICATION or offer is not None
         self.facts = facts if pending else Facts()
         self.action = action if pending else None
         self.offer = offer
+        self.pending_messages = customer_messages[-4:] if pending else ()

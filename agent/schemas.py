@@ -90,6 +90,7 @@ class ReservationGrant:
     starts_at: str
     slot_ids: frozenset[str]
     booking_id: str | None = None
+    replay_booking_id: str | None = None
 
 
 @dataclass(frozen=True)

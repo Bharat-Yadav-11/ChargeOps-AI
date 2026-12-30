@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime
+import json
 
 from google.genai import types
 import pytest
@@ -25,7 +26,7 @@ def calls(*items):
 
 
 def decision(outcome, missing=""):
-    return ModelTurn(text=f'{{"outcome":"{outcome}","missing":["{missing}"]}}')
+    return ModelTurn(text=json.dumps({"outcome": outcome, "missing": [missing] if missing else []}))
 
 
 @dataclass
@@ -104,8 +105,7 @@ def test_alternative_requires_a_specific_acceptance(sandbox):
     alt_args = SEARCH | {"preferred_time": "18:00"}
     alt_create = CREATE | {"slot_id": "U01-20261231-1900"}
     agent, state = start(sandbox, calls(("find_available_slots", alt_args)),
-                         decision("ALTERNATIVES_OFFERED"), calls(("create_booking", alt_create)),
-                         decision("BOOKED"), calls(("create_booking", alt_create)))
+                         decision("ALTERNATIVES_OFFERED"), calls(("create_booking", alt_create)))
     first = agent.run(state, USER.replace("noon", "6 PM"))
     assert first.outcome == Outcome.ALTERNATIVES_OFFERED
     assert len(agent.tools.session_records(SESSION)[0]) == 1
@@ -139,8 +139,10 @@ def test_model_failure_persists_simulated_ticket(sandbox):
 def test_hallucinated_confirmation_is_not_rendered(sandbox):
     agent, state = start(sandbox, ModelTurn(text='{"outcome":"BOOKED","text":"Confirmed CO-FAKE"}'))
     reply = agent.run(state, USER)
-    assert reply.outcome == Outcome.NEEDS_CLARIFICATION
+    assert reply.outcome == Outcome.ERROR
+    assert reply.model_error == "invalid_model_result"
     assert "CO-FAKE" not in reply.text
+    assert agent.tools.session_records(SESSION)[1] == []
 
 
 def test_prompt_override_and_detected_private_data_stay_out_of_model(sandbox):

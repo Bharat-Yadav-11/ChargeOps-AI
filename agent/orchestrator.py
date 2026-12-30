@@ -1,14 +1,16 @@
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-import json
+import re
 from time import monotonic, sleep
-from typing import Callable
+from typing import Callable, Literal
 from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from agent.guardrails import POLICY_OVERRIDE, PRIVATE_DATA, SAFETY_SIGNALS, scrub
 from agent.provider import Call, Model, ModelError
 from agent.schemas import Outcome, ReservationGrant, ToolContext, ToolResult
-from agent.state import BOOK, READ_ONLY, RESCHEDULE, STOP, Conversation, Facts, Offer
+from agent.state import ACCEPT, BOOK, READ_ONLY, REPEAT_BOOK, RESCHEDULE, STOP, Conversation, Facts, Offer
 from agent.tools import TOOLS, BookingTools
 from database.db import INDIA, now_india
 from database.seed import ZONES
@@ -35,6 +37,19 @@ TOOL_PUBLIC_FIELDS = {
     "booking_id", "new_slot_id", "reason", "priority",
 }
 QUOTA_ERRORS = {"provider_quota", "daily_budget", "quota_wait", "session_limit"}
+FORMAT_ERRORS = {"invalid_model_result", "empty_response"}
+
+
+class FinalDecision(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    outcome: Literal["NEEDS_CLARIFICATION", "ALTERNATIVES_OFFERED", "UNSUPPORTED_REQUEST", "BOOKING_FOUND"]
+    missing: list[Literal["intent", "pincode", "vehicle", "date", "time", "energy", "booking_id", "alternative"]] = Field(default_factory=list)
+
+
+def parse_decision(text: str) -> FinalDecision:
+    text = text.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.IGNORECASE | re.DOTALL)
+    return FinalDecision.model_validate_json(fenced[1] if fenced else text)
 
 
 @dataclass(frozen=True)
@@ -69,6 +84,8 @@ class Turn:
     prior_offer: Offer | None
     accepted: dict | None
     emergency: bool
+    customer_messages: tuple[str, ...]
+    replay_booking_id: str | None = None
     activity: list[Activity] = field(default_factory=list)
     requests: int = 0
     api_calls: int = 0
@@ -105,6 +122,7 @@ class Turn:
             self.action, result["pincode"], result["vehicle_id"], result["energy_kwh"],
             result["requested_start"], frozenset(slot_ids),
             record.get("booking_id") if self.action == "reschedule" else None,
+            replay_booking_id=self.replay_booking_id,
         ), "exact"
 
     def matches_request(self, result: dict, record: dict) -> bool:
@@ -152,7 +170,22 @@ class Agent:
         self.clock = clock
         self.turn_timeout = turn_timeout
 
-    def _execute(self, call: Call, turn: Turn) -> ToolResult:
+    def _check_search_evidence(self, arguments: dict, turn: Turn) -> ToolResult | None:
+        name = arguments.get("vehicle_model")
+        pin = arguments.get("pincode")
+        if not isinstance(name, str) or not isinstance(pin, str):
+            return None  # The tool schema reports malformed types.
+        owned = turn.latest("get_booking", "booking_found")
+        if turn.action == "reschedule" and owned:
+            if pin == owned.data["pincode"] and Facts.from_booking(owned.data).mentions_vehicle(name, ()):
+                return None
+        if turn.facts.pins != {pin.strip()}:
+            return ToolResult("missing_pincode", error="Ask the customer for the demo PIN or parking zone.")
+        if turn.replay_booking_id is None and not turn.facts.mentions_vehicle(name, turn.customer_messages):
+            return ToolResult("missing_vehicle", error="Ask the customer for the EV model.")
+        return None
+
+    def _execute(self, call: Call, turn: Turn, *, recovery: bool = False) -> ToolResult:
         started = monotonic()
         grant, authorization = turn.grant() if call.name in {"create_booking", "reschedule_booking"} else (None, None)
         context = replace(turn.context, grant=grant, writes_allowed=not turn.emergency)
@@ -162,6 +195,10 @@ class Agent:
         elif turn.emergency and call.name == "escalate_to_human":
             arguments = {"reason": "emergency", "priority": "urgent", "request_summary": "Potential emergency"}
             result = self.tools.execute(call.name, arguments, context)
+        elif call.name in {"check_serviceability", "find_available_slots"}:
+            result = self._check_search_evidence(arguments, turn) or self.tools.execute(call.name, arguments, context)
+        elif call.name == "escalate_to_human" and arguments.get("reason") == "service_error" and not recovery:
+            result = ToolResult("authorization_required", error="Service-error escalation requires a verified system failure.")
         else:
             result = self.tools.execute(call.name, arguments, context)
         public = {key: scrub(value)[:80] if isinstance(value, str) else value for key, value in arguments.items()
@@ -203,15 +240,68 @@ class Agent:
             # A pending alternative cannot be implicitly accepted by another model tool proposal.
             action = None
         emergency = bool(SAFETY_SIGNALS.search(user))
-        turn = Turn(ToolContext(conversation.session_id, request_id, now), facts, action, offer, accepted, emergency)
+        customer_messages = (user,) if new_request else (*conversation.pending_messages, user)
+        turn = Turn(ToolContext(conversation.session_id, request_id, now), facts, action, offer, accepted,
+                    emergency, customer_messages)
 
         def finish(outcome: Outcome, text: str, data: dict | None = None, pending: Offer | None = None,
                    error: str | None = None) -> Reply:
             conversation.api_calls += turn.api_calls
             pending_action = pending.action if pending and pending.action else action
-            conversation.finish(user, text, outcome, facts, pending_action, pending)
+            conversation.finish(user, text, outcome, facts, pending_action, pending, customer_messages)
+            if data and outcome in {Outcome.BOOKED, Outcome.RESCHEDULED}:
+                conversation.recent_booking = dict(data)
             return Reply(request_id, outcome, text, tuple(turn.activity), data or {}, turn.requests, turn.api_calls,
                          turn.input_tokens, turn.output_tokens, turn.version, error)
+
+        def operational_failure(error: str | None) -> Reply:
+            if len(turn.activity) < MAX_TOOLS and not turn.latest("escalate_to_human", "storage_error"):
+                fallback = self._execute(Call("escalate_to_human", {
+                    "reason": "service_error", "priority": "normal", "request_summary": "Agent could not complete the request",
+                }), turn, recovery=True)
+                if fallback.status == "escalated":
+                    notice = _write_text(fallback)
+                    if error in QUOTA_ERRORS:
+                        notice = "The demo has reached a Gemini usage limit. Try again later. " + notice
+                    elif error == "provider_configuration":
+                        notice = "The demo server could not access its configured Gemini model. " + notice
+                    return finish(Outcome.ESCALATED, notice, fallback.data, error=error)
+            return finish(Outcome.ERROR, "The demo could not verify or save this request. Please try again later.",
+                          error=error or "unverified_emergency")
+
+        if REPEAT_BOOK.search(user) and not (emergency or STOP.search(user) or READ_ONLY.search(user)) and not offer:
+            receipt = conversation.recent_booking
+            recorded_facts = Facts.from_booking(receipt) if receipt else Facts()
+            if not receipt or recorded_facts.refine(latest) != recorded_facts:
+                return finish(Outcome.NEEDS_CLARIFICATION,
+                              "Please specify the original booking, or provide the details for a new booking.")
+            turn.facts = recorded_facts
+            turn.action = "book"
+            turn.replay_booking_id = receipt["booking_id"]
+            start = datetime.fromisoformat(receipt["starts_at"])
+            search = self._execute(Call("find_available_slots", {
+                "pincode": receipt["pincode"], "vehicle_model": receipt["vehicle_model"],
+                "date": start.date().isoformat(), "preferred_time": start.strftime("%H:%M"),
+                "energy_kwh": receipt["energy_kwh"],
+            }), turn)
+            if search.status == "storage_error":
+                return operational_failure("storage_error")
+            existing = search.data.get("existing_booking")
+            if not existing or existing["booking_id"] != receipt["booking_id"]:
+                return finish(Outcome.UNSUPPORTED_REQUEST, "The original booking is no longer available for this request.")
+            replay = self._execute(Call("create_booking", {
+                "slot_id": existing["slot_id"], "location": existing["pincode"],
+                "vehicle_model": existing["vehicle_model"], "energy_kwh": existing["energy_kwh"],
+            }), turn)
+            if replay.status == "booked":
+                return finish(Outcome.BOOKED, _write_text(replay), replay.data)
+            if replay.status == "storage_error":
+                return operational_failure("storage_error")
+            return finish(Outcome.UNSUPPORTED_REQUEST, replay.error or "The original booking could not be verified.")
+
+        if offer and action is None and ACCEPT.search(user) and not emergency:
+            return finish(Outcome.NEEDS_CLARIFICATION,
+                          "Which option would you like me to book? Reply with its option number.", pending=offer)
 
         session = self.model.start({
             "now_ist": now.isoformat(), "request_id": request_id,
@@ -231,7 +321,7 @@ class Agent:
         deadline = monotonic() + self.turn_timeout
         error = None
         retries = 0
-        decision = {}
+        decision = None
         live = getattr(self.model, "live", False)
         while (turn.requests < MAX_MODEL_REQUESTS and monotonic() < deadline
                and conversation.api_calls + turn.api_calls < MAX_SESSION_REQUESTS):
@@ -259,9 +349,8 @@ class Agent:
                 break
             if not generated.calls:
                 try:
-                    parsed = json.loads(generated.text.removeprefix("\x60\x60\x60json").removesuffix("\x60\x60\x60").strip())
-                    decision = parsed if isinstance(parsed, dict) else {}
-                except (ValueError, TypeError):
+                    decision = parse_decision(generated.text)
+                except ValidationError:
                     error = "invalid_model_result"
                 break
             if len(generated.calls) > MAX_TOOLS - len(turn.activity):
@@ -285,24 +374,13 @@ class Agent:
             error = "model_budget" if monotonic() < deadline else "turn_timeout"
 
         storage_error = any(item.result.status == "storage_error" for item in turn.activity)
-        if emergency or storage_error or error:
-            if len(turn.activity) < MAX_TOOLS and not turn.latest("escalate_to_human", "storage_error"):
-                fallback = self._execute(Call("escalate_to_human", {
-                    "reason": "service_error", "priority": "normal", "request_summary": "Agent could not complete the request",
-                }), turn)
-                if fallback.status == "escalated":
-                    notice = _write_text(fallback)
-                    if error in QUOTA_ERRORS:
-                        notice = "The demo has reached a Gemini usage limit. Try again later. " + notice
-                    elif error == "provider_configuration":
-                        notice = "The demo server could not access its configured Gemini model. " + notice
-                    return finish(Outcome.ESCALATED, notice, fallback.data, error=error or ("storage_error" if storage_error else None))
-            return finish(Outcome.ERROR, "The demo could not verify or save this request. Please try again later.",
-                          error=error or ("storage_error" if storage_error else "unverified_emergency"))
+        if emergency or storage_error or (error and error not in FORMAT_ERRORS):
+            return operational_failure(error or ("storage_error" if storage_error else None))
 
+        final_outcome = decision.outcome if decision else None
         lookup = turn.latest("get_booking", "booking_found")
-        if lookup and decision.get("outcome") == "BOOKING_FOUND" and action != "reschedule":
-            return finish(Outcome.BOOKING_FOUND, _write_text(lookup), lookup.data)
+        if lookup and action is None:
+            return finish(Outcome.BOOKING_FOUND, _write_text(lookup), lookup.data, error=error)
         policy = next((item.result for item in reversed(turn.activity) if item.result.status in
                        {"unsupported_zone", "unsupported_vehicle", "booking_not_found", "booking_not_movable"}), None)
         available = turn.latest("find_available_slots", "exact", "alternatives", "unavailable")
@@ -315,14 +393,14 @@ class Agent:
         if (available and available.status in {"exact", "alternatives", "unavailable"}
                 and turn.matches_request(available.data, lookup_record)
                 and (available.status != "exact" or action is None
-                     or decision.get("outcome") == "ALTERNATIVES_OFFERED" or conflict)):
+                     or final_outcome == "ALTERNATIVES_OFFERED" or conflict)):
             data = available.data
             choices = data["slots"][:1] if available.status == "exact" else data["slots"]
             data = data | {"slots": choices}
             label = ("Available at the requested time." if available.status == "exact" else
                      "The requested time is unavailable.")
             if not choices:
-                return finish(Outcome.ALTERNATIVES_OFFERED, label + " Try a different date or time.", data)
+                return finish(Outcome.ALTERNATIVES_OFFERED, label + " Try a different date or time.", data, error=error)
             lines = "\n".join(f"{i}. {_formatted_time(slot['starts_at'])} · {data['energy_kwh']:g} kWh"
                               for i, slot in enumerate(choices, 1))
             prior_action = action or (offer.action if offer else None)
@@ -330,17 +408,26 @@ class Agent:
             if available.status != "exact" and prior_action:
                 pending = Offer(data, prior_action, lookup_record.get("booking_id"))
                 label += " Choose an option to continue."
-            return finish(Outcome.ALTERNATIVES_OFFERED, f"{label}\n\n{lines}", data, pending)
+            return finish(Outcome.ALTERNATIVES_OFFERED, f"{label}\n\n{lines}", data, pending, error=error)
         if offer and action is None and not STOP.search(user) and not READ_ONLY.search(user):
             return finish(Outcome.NEEDS_CLARIFICATION, "Which option would you like me to book? Reply with its option number.",
                           pending=offer)
         if policy:
-            return finish(Outcome.UNSUPPORTED_REQUEST, policy.error or "This request is outside the demo policy.")
-        if decision.get("outcome") == "UNSUPPORTED_REQUEST" or STOP.search(user):
+            return finish(Outcome.UNSUPPORTED_REQUEST, policy.error or "This request is outside the demo policy.", error=error)
+        missing_evidence = {item.result.status for item in turn.activity} & {"missing_vehicle", "missing_pincode"}
+        if missing_evidence:
+            gaps = [QUESTIONS[key] for key in ("pincode", "vehicle") if f"missing_{key}" in missing_evidence]
+            return finish(Outcome.NEEDS_CLARIFICATION, "Please tell me " + " and ".join(gaps) + ".", error=error)
+        if action == "book" and not facts.vehicles and final_outcome == "UNSUPPORTED_REQUEST":
+            return finish(Outcome.NEEDS_CLARIFICATION, "Please tell me the EV model.")
+        if final_outcome == "UNSUPPORTED_REQUEST" or STOP.search(user):
             return finish(Outcome.UNSUPPORTED_REQUEST, "This demo handles charging bookings, lookups and rescheduling.")
+        if offer and accepted:
+            return finish(Outcome.NEEDS_CLARIFICATION,
+                          "I could not verify that booking change. Please send the option number again.",
+                          pending=offer, error=error)
         invalid_time = any(item.result.status in {"past_time", "outside_schedule"} for item in turn.activity)
-        missing = decision.get("missing", [])
-        requested = [QUESTIONS[key] for key in missing[:4] if isinstance(key, str) and key in QUESTIONS] if isinstance(missing, list) else []
+        requested = [QUESTIONS[key] for key in decision.missing[:4]] if decision else []
         if invalid_time:
             requested = ["a future date and time within the demo schedule"]
         elif facts.times == {"confirm IST"}:
@@ -350,8 +437,11 @@ class Agent:
                       ("time", facts.times), ("energy", facts.energies))
             if action == "reschedule":
                 fields = (("booking_id", facts.bookings), ("date", facts.dates), ("time", facts.times))
-            requested = [QUESTIONS[key] for key, values in fields if len(values) != 1][:4] or [QUESTIONS["intent"]]
-        return finish(Outcome.NEEDS_CLARIFICATION, "Please tell me " + ", ".join(dict.fromkeys(requested)) + ".")
+            requested = [QUESTIONS[key] for key, values in fields if len(values) != 1][:4]
+        if not requested and error in FORMAT_ERRORS:
+            return finish(Outcome.ERROR, "I could not verify an action for this request. Please try again.", error=error)
+        return finish(Outcome.NEEDS_CLARIFICATION,
+                      "Please tell me " + ", ".join(dict.fromkeys(requested or [QUESTIONS["intent"]])) + ".", error=error)
 
 
 def rebook_request(user: str) -> bool:
