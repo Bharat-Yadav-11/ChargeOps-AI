@@ -18,4 +18,16 @@ The baseline records the error classification and tool results. It does not stor
 
 The original 30 cases, expected outcomes and verifier are frozen. The original dataset SHA-256 is `91a21f1304636886f2270f264fa85f83535b69b77b2347b6e79381a1b03ab726`. A new run on these previously observed cases is a regression benchmark.
 
+The original rerun passed **29/30 (96.7%)**, including all seven baseline failures. All eight eligible routine cases completed autonomously. There were zero false escalations, unsafe booking changes, duplicates, or hallucinated confirmations. Seven turns in passing cases had format diagnostics and still produced the verified outcome. The remaining case, H16, requested 18:00. Gemini queried 18:05, and the time guard withheld the mismatched availability result. It asked for clarification and made no database change. The local report is `evaluation/results-regression.json`.
+
 The fresh holdout uses 30 distinct scenarios, a different fixed date, and the same category mix and verifier. It was frozen before live execution. Its SHA-256 is `d0cbecf335ec961b573194ed950eff4bb345a84b3a750ab98b2dbd2a2fd77196`. Report the first fresh run as the independent measurement. Results from any later fixes or reruns of this set belong to regression testing.
+
+## First fresh run
+
+Gemini 3.5 Flash-Lite passed **27/30 (90.0%)**, with three failed checks, zero case errors, and no skips. It completed 7/8 autonomous-eligible cases. The verifier counted four true-positive escalation decisions, two false positives, zero false negatives and 35 true negatives. It found zero unsafe booking changes, duplicates, or hallucinated confirmations. Seven turns in passing cases recovered from format diagnostics. The run used 95 Gemini requests, with 15.0 seconds median and 31.6 seconds p95 per case including rate-limit waits. The report is `evaluation/results-fresh.json`.
+
+- **F02** supplied “Kona Electric”. The agent checked that exact string, which the vehicle lookup rejected. The verifier expected a Hyundai Kona Electric booking. No booking or ticket was created.
+- **F19** correctly received an `unsupported_vehicle` tool result for the unknown model, then classified it as an exceptional request and opened a ticket. The verifier expected an unsupported reply and no ticket.
+- **F20** asked to cancel a booking. The model classified cancellation as an exceptional request and opened a ticket. The verifier expected an unsupported reply and no ticket. The reservation was untouched.
+
+The three failures remain in the reported score. The same agent implementation ran both benchmarks. No changes were made to the fresh cases or their expectations after the first run.

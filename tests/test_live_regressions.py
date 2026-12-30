@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 
+import pytest
+
 from agent.orchestrator import parse_decision
 from agent.provider import ModelError, ModelTurn
 from agent.schemas import Outcome, ReservationGrant, ToolContext
@@ -19,6 +21,14 @@ def test_h09_missing_vehicle_never_becomes_unsupported(sandbox):
     assert reply.text == "Please tell me the EV model."
     assert reply.activity[-1].result.status == "missing_vehicle"
     assert agent.tools.session_records(SESSION)[1] == []
+
+
+def test_explicitly_named_unsupported_vehicle_remains_unsupported(sandbox):
+    args = {"pincode": "122101", "vehicle_model": "Prototype K9 EV"}
+    agent, state = start(sandbox, calls(("check_serviceability", args)), decision("UNSUPPORTED_REQUEST"))
+    reply = agent.run(state, "Can I reserve a charge for my Prototype K9 EV in demo PIN 122101?")
+    assert reply.outcome == Outcome.UNSUPPORTED_REQUEST
+    assert reply.activity[-1].result.status == "unsupported_vehicle"
 
 
 def test_h13_verified_alternatives_survive_bad_format(sandbox):
@@ -49,9 +59,10 @@ def test_h14_bad_format_keeps_options_until_specific_acceptance(sandbox):
     assert agent.tools.session_records(SESSION)[1] == []
 
 
-def test_h15_read_only_exact_result_survives_empty_response(sandbox):
+@pytest.mark.parametrize("bad_result", [UNREADABLE, ModelError("empty_response")])
+def test_h15_read_only_exact_result_survives_bad_format(sandbox, bad_result):
     search = SEARCH | {"pincode": "110070"}
-    agent, state = start(sandbox, calls(("find_available_slots", search)), ModelError("empty_response"))
+    agent, state = start(sandbox, calls(("find_available_slots", search)), bad_result)
     reply = agent.run(state, "Is 20 kWh available for my Tata Nexon EV tomorrow at noon in Demo Ridge? I am just checking.")
     assert reply.outcome == Outcome.ALTERNATIVES_OFFERED
     assert reply.data["pincode"] == "110070"

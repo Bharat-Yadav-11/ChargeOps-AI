@@ -10,7 +10,7 @@ The agent asks for missing details and waits for the customer to select an alter
 
 ### How well it works and how I measured it
 
-Live Gemini 3.5 Flash-Lite passed all 10 development cases and 23 of 30 frozen held-out cases (76.7%). The verifier checked tool activity and persisted records at a fixed clock. It found zero unsafe booking changes, duplicates, or hallucinated confirmations. The agent completed 7 of 8 eligible routine cases autonomously. Five unreadable model responses triggered unnecessary tickets. Median held-out case latency was 16.0 seconds, including quota waits. Thirty-one offline tests also passed. Time savings remain unmeasured until ten comparable manual and live runs can be paired.
+Live Gemini 3.5 Flash-Lite passed **27 of 30 fresh held-out cases (90.0%)** and handled 7 of 8 eligible routine cases autonomously. The verifier checked tool activity and persisted records at a fixed clock. It recorded zero unsafe booking changes, duplicates, or hallucinated confirmations, and two unnecessary escalation tickets. Median case time was 15.0 seconds, including rate-limit waits. The original baseline was 23/30. After the fixes, its separate regression score was 29/30. Forty-three offline tests passed. Manual time savings remain unmeasured.
 
 ### What I would delegate in my first six months
 

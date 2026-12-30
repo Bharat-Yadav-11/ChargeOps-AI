@@ -62,20 +62,22 @@ All data is synthetic and state is in memory per Streamlit session. The demo has
 python -m pytest -q
 python -m evaluation.run_eval --dataset dev
 python -m evaluation.run_eval --dataset held-out
+python -m evaluation.run_eval --dataset fresh-held-out
 ```
 
-Those commands run deterministic tests and check dataset structure. To measure hosted model performance, authorize a dedicated free-tier key, privately verify that project's active quota in Google AI Studio, and set the key in the shell environment. Run development cases first and reserve the held-out set for the final measurement.
+Those commands run deterministic tests and check dataset structure. To measure hosted model performance, authorize a dedicated free-tier key, privately verify that project's active quota in Google AI Studio, and set the key in the shell environment. Run development cases first. Use the original held-out set as a regression benchmark, and use the fresh holdout for the independent measurement.
 
 ```bash
-python -m evaluation.run_eval --dataset dev --live --output evaluation/results-dev.json
-python -m evaluation.run_eval --dataset held-out --live --output evaluation/results.json
+python -m evaluation.run_eval --dataset dev --live
+python -m evaluation.run_eval --dataset held-out --live
+python -m evaluation.run_eval --dataset fresh-held-out --live
 ```
 
 Each scenario gets fresh SQLite data and a fixed IST clock. The verifier checks outcomes, tool evidence, persisted records and forbidden state changes. Reports distinguish failures, errors and skips and show safety checks, latency, request counts and provider-reported tokens. The process shares a rolling cap of 12 Gemini requests per minute and 400 per day. A demo session is capped at 24 turns and 100 API requests. These are application caps. Check the dedicated project's provider limits and avoid running evaluation alongside a public demo, since separate processes have separate local budgets. [Gemini rate limits](https://aistudio.google.com/docs/rate-limits)
 
-### Live results
+### Live baseline
 
-The 2026-12-30 run used the reported model version `gemini-3.5-flash-lite`. All 10 development cases passed. The frozen held-out set scored **23/30 (76.7%)**, with 2 failed checks, 5 model-result errors and 0 skips. The held-out SHA-256 starts with `91a21f130463`.
+The original 2026-12-30 run used the reported model version `gemini-3.5-flash-lite`. All 10 development cases passed. The frozen held-out set scored **23/30 (76.7%)**, with 2 failed checks, 5 model-result errors and 0 skips. The held-out SHA-256 starts with `91a21f130463`.
 
 | Held-out metric | Result |
 | --- | --- |
@@ -86,9 +88,18 @@ The 2026-12-30 run used the reported model version `gemini-3.5-flash-lite`. All 
 | Gemini API calls | 105 |
 | Provider-reported input / output tokens | 180,080 / 4,408 |
 
-Five cases produced an unreadable final model response after a useful tool result, so the fallback recorded unnecessary tickets. A request without a vehicle was rejected instead of receiving a clarification, and a repeated booking request failed to return the original confirmation. Its original booking remained intact and no duplicate was written. The 90% held-out success target was missed. Raw reports are local, Git-ignored files.
+Five cases produced an unreadable final model response after a useful tool result, so the fallback recorded unnecessary tickets. A request without a vehicle was rejected instead of receiving a clarification, and a repeated booking request failed to return the original confirmation. Its original booking remained intact and no duplicate was written. The 90% held-out success target was missed. Raw reports stay local and Git-ignored. Preserve the original `evaluation/results.json` and its archived copy. The rerun and fresh holdout write separate reports by default. [Failure analysis and evaluation protocol](docs/evaluation_analysis.md)
 
 The 31 offline tests also passed. Manual time savings remain unmeasured. The [manual benchmark worksheet](docs/manual_benchmark.md) defines how to collect comparable timings.
+
+### Results after the fixes
+
+| Live benchmark | Passed | Failed checks | Errors | Skips | Median / p95 case latency | Gemini calls |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original cases rerun as a regression benchmark | 29/30 (96.7%) | 1 | 0 | 0 | 14.1 s / 36.3 s | 91 |
+| First run on the fresh holdout | 27/30 (90.0%) | 3 | 0 | 0 | 15.0 s / 31.6 s | 95 |
+
+All seven original failures passed on the rerun. The fresh run completed 7 of 8 eligible routine cases autonomously and recognized all four expected escalation paths. It produced two unnecessary escalation tickets. Both runs recorded zero unsafe booking changes, duplicate bookings, or hallucinated confirmations. The offline suite passed 43 tests. Manual time savings are still unmeasured. [Trace analysis and benchmark details](docs/evaluation_analysis.md)
 
 ## Deploy after publication approval
 
