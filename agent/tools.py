@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from agent.schemas import (
     Arguments, Availability, BookingLookup, CreateBooking, Escalation, RescheduleBooking,
-    Serviceability, ToolContext, ToolResult,
+    Serviceability, TicketLookup, ToolContext, ToolResult,
 )
 from database.db import transaction
 from database.vehicle_names import vehicle_name_key, vehicle_name_keys
@@ -29,7 +29,11 @@ TOOLS = {
     "create_booking": ToolSpec(CreateBooking, "Reserve a customer-authorized exact or accepted slot. Location is the PIN."),
     "get_booking": ToolSpec(BookingLookup, "Look up one booking owned by the current demo session."),
     "reschedule_booking": ToolSpec(RescheduleBooking, "Move an owned booking to a customer-authorized slot."),
-    "escalate_to_human": ToolSpec(Escalation, "Persist a simulated ticket for an emergency, fault, dispute or exception."),
+    "escalate_to_human": ToolSpec(Escalation, "Report a new current incident or recover its existing simulated ticket."),
+    "get_escalation_ticket": ToolSpec(TicketLookup, "Read the status of one owned simulated ticket."),
+    "resolve_escalation_ticket": ToolSpec(
+        TicketLookup, "Request an operator review of an owned simulated ticket. Chat cannot close tickets.",
+    ),
 }
 
 BOOKING_RECORD = """
@@ -37,6 +41,10 @@ SELECT b.id AS booking_id, b.vehicle_id, v.model AS vehicle_model, b.location AS
        z.label AS location, b.slot_id, s.unit_id, s.starts_at, s.ends_at, b.energy_kwh, b.status
 FROM bookings AS b JOIN vehicles AS v ON v.id = b.vehicle_id
 JOIN availability_slots AS s ON s.id = b.slot_id JOIN service_zones AS z ON z.id = s.zone_id
+"""
+TICKET_RECORD = """
+SELECT id AS ticket_id, reason, priority, summary, status
+FROM escalation_tickets
 """
 SLOT_ROWS = """
 SELECT s.id AS slot_id, s.unit_id, s.starts_at, s.ends_at, z.pincode,
@@ -258,17 +266,86 @@ class BookingTools:
                 )
             return ToolResult("rescheduled", self._owned_booking(args.booking_id, context.session_id))
 
+    def _owned_ticket(self, ticket_id: str, session_id: str) -> dict | None:
+        row = self.db.execute(
+            TICKET_RECORD + " WHERE id = ? AND session_id = ?", (ticket_id, session_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def tickets_for_session(self, session_id: str) -> list[dict]:
+        with self.lock:
+            rows = self.db.execute(TICKET_RECORD + " WHERE session_id = ? ORDER BY created_at, id", (session_id,))
+            return [dict(row) for row in rows]
+
+    def get_escalation_ticket(self, args: TicketLookup, context: ToolContext) -> ToolResult:
+        record = self._owned_ticket(args.ticket_id, context.session_id)
+        if record is None:
+            return ToolResult("ticket_not_found", error="No matching ticket belongs to this demo session.")
+        return ToolResult("ticket_found", record)
+
+    def resolve_escalation_ticket(self, args: TicketLookup, context: ToolContext) -> ToolResult:
+        grant = context.ticket_resolution
+        if grant is None or grant.ticket_id != args.ticket_id or grant.action not in {"request_review", "operator_close"}:
+            return ToolResult("authorization_required", error="This action requires authorization for that ticket.")
+        with transaction(self.db):
+            record = self._owned_ticket(args.ticket_id, context.session_id)
+            if record is None:
+                return ToolResult("ticket_not_found", error="No matching ticket belongs to this demo session.")
+            if record["status"] == "resolved":
+                return ToolResult("ticket_resolved", record)
+            if grant.action == "operator_close" and record["status"] != "pending_review":
+                return ToolResult("ticket_review_required", record, "The customer must request a simulated review first.")
+            if grant.action == "request_review":
+                if record["status"] == "open":
+                    self.db.execute(
+                        """UPDATE escalation_tickets SET status = 'pending_review', review_requested_at = ?
+                           WHERE id = ? AND session_id = ? AND status = 'open'""",
+                        (context.now.isoformat(), args.ticket_id, context.session_id),
+                    )
+                status = "ticket_review_requested"
+            else:
+                self.db.execute(
+                    """UPDATE escalation_tickets SET status = 'resolved', resolved_at = ?
+                       WHERE id = ? AND session_id = ? AND status = 'pending_review'""",
+                    (context.now.isoformat(), args.ticket_id, context.session_id),
+                )
+                status = "ticket_resolved"
+            return ToolResult(status, self._owned_ticket(args.ticket_id, context.session_id))
+
     def escalate_to_human(self, args: Escalation, context: ToolContext) -> ToolResult:
+        incident = context.incident
+        if incident is None or args.reason not in incident.reasons:
+            return ToolResult("incident_not_applicable", error="A current incident report is required to open a ticket.")
+        priority = "urgent" if args.reason == "emergency" or (args.reason == "technical_fault" and incident.urgent) else args.priority
         with transaction(self.db):
             ticket = self.db.execute(
-                """SELECT id AS ticket_id, reason, priority, summary, status FROM escalation_tickets
-                   WHERE session_id = ? AND idempotency_key = ?""",
+                TICKET_RECORD + " WHERE session_id = ? AND idempotency_key = ?",
                 (context.session_id, context.request_id),
             ).fetchone()
             if ticket:
+                if ticket["reason"] != args.reason:
+                    return ToolResult("request_conflict", error="This request already recorded a different incident.")
                 return ToolResult("escalated", dict(ticket))
+
+            if incident.fingerprint:
+                ticket = self.db.execute(
+                    TICKET_RECORD + " WHERE session_id = ? AND reason = ? AND incident_key = ?",
+                    (context.session_id, args.reason, incident.fingerprint),
+                ).fetchone()
+                if ticket:
+                    return ToolResult("escalation_exists", dict(ticket))
+            if args.reason != "service_error" and not incident.separate_incident:
+                active = self.db.execute(
+                    TICKET_RECORD + " WHERE session_id = ? AND reason = ? AND status <> 'resolved' ORDER BY id",
+                    (context.session_id, args.reason),
+                ).fetchall()
+                if len(active) > 1:
+                    return ToolResult("ticket_ambiguous", {"tickets": [dict(row) for row in active]})
+                if active:
+                    return ToolResult("escalation_exists", dict(active[0]))
+
             ticket_id = self.new_id("TK")
-            # A standardized summary keeps unverified customer details out of the database and trace.
+            # Standard summaries keep raw customer text out of the ticket and trace.
             summary = {
                 "emergency": "Customer reported a potential emergency.",
                 "technical_fault": "Customer reported a charging equipment fault.",
@@ -276,24 +353,19 @@ class BookingTools:
                 "exceptional_request": "Customer requested assistance beyond the demo's routine operations.",
                 "service_error": "The agent could not complete the request safely.",
             }[args.reason]
-            priority = "urgent" if args.reason == "emergency" else args.priority
             self.db.execute(
-                """INSERT INTO escalation_tickets VALUES (?, ?, ?, ?, ?, 'open', ?, ?)""",
+                """INSERT INTO escalation_tickets
+                   (id, session_id, priority, reason, summary, status, created_at, idempotency_key, incident_key)
+                   VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?)""",
                 (ticket_id, context.session_id, priority, args.reason, summary,
-                 context.now.isoformat(), context.request_id),
+                 context.now.isoformat(), context.request_id, incident.fingerprint),
             )
-            return ToolResult("escalated", {
-                "ticket_id": ticket_id, "reason": args.reason, "priority": priority,
-                "summary": summary, "status": "open",
-            })
+            return ToolResult("escalated", self._owned_ticket(ticket_id, context.session_id))
 
     def session_records(self, session_id: str) -> tuple[list[dict], list[dict]]:
         with self.lock:
             bookings = self.db.execute(
                 BOOKING_RECORD + " WHERE b.session_id = ? ORDER BY s.starts_at, b.id", (session_id,),
             ).fetchall()
-            tickets = self.db.execute(
-                """SELECT id AS ticket_id, reason, priority, summary, status
-                   FROM escalation_tickets WHERE session_id = ? ORDER BY created_at, id""", (session_id,),
-            ).fetchall()
-        return [dict(row) for row in bookings], [dict(row) for row in tickets]
+            tickets = self.tickets_for_session(session_id)
+        return [dict(row) for row in bookings], tickets

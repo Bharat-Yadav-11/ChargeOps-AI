@@ -9,6 +9,8 @@ PIN = Annotated[str, Field(pattern=r"^[1-9][0-9]{5}$")]
 Vehicle = Annotated[str, Field(min_length=2, max_length=60)]
 SlotID = Annotated[str, Field(pattern=r"^U[0-9]{2}-[0-9]{8}-[0-9]{4}$")]
 BookingID = Annotated[str, Field(pattern=r"^CO-(?:DEMO-[0-9]{3}|SEED-[0-9]{3}|[A-F0-9]{12})$")]
+TICKET_ID_PATTERN = r"^TK-[A-F0-9]{12}$"
+TicketID = Annotated[str, Field(pattern=TICKET_ID_PATTERN)]
 Energy = Annotated[float, Field(ge=5, le=40, allow_inf_nan=False)]
 EscalationReason = Literal["emergency", "technical_fault", "payment_dispute", "exceptional_request", "service_error"]
 
@@ -21,6 +23,8 @@ class Outcome(StrEnum):
     ALTERNATIVES_OFFERED = "ALTERNATIVES_OFFERED"
     UNSUPPORTED_REQUEST = "UNSUPPORTED_REQUEST"
     ESCALATED = "ESCALATED"
+    TICKET_FOUND = "TICKET_FOUND"
+    TICKET_REVIEW_REQUESTED = "TICKET_REVIEW_REQUESTED"
     ERROR = "ERROR"
 
 
@@ -69,6 +73,10 @@ class Escalation(Arguments):
     request_summary: Annotated[str, Field(min_length=3, max_length=300)]
 
 
+class TicketLookup(Arguments):
+    ticket_id: TicketID
+
+
 @dataclass(frozen=True)
 class ToolResult:
     status: str
@@ -94,9 +102,25 @@ class ReservationGrant:
 
 
 @dataclass(frozen=True)
+class IncidentGrant:
+    reasons: frozenset[str]
+    fingerprint: str | None = None
+    separate_incident: bool = False
+    urgent: bool = False
+
+
+@dataclass(frozen=True)
+class TicketResolutionGrant:
+    ticket_id: str
+    action: Literal["request_review", "operator_close"]
+
+
+@dataclass(frozen=True)
 class ToolContext:
     session_id: str
     request_id: str
     now: datetime
     grant: ReservationGrant | None = None
     writes_allowed: bool = True
+    incident: IncidentGrant | None = None
+    ticket_resolution: TicketResolutionGrant | None = None

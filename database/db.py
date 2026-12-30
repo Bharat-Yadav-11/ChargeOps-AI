@@ -19,6 +19,19 @@ def connect(path: str | Path = ":memory:") -> sqlite3.Connection:
 
 def initialize(db: sqlite3.Connection) -> None:
     db.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+    escalation_schema = Path(__file__).with_name("escalations.sql").read_text(encoding="utf-8")
+    with transaction(db):
+        columns = {row[1] for row in db.execute("PRAGMA table_info(escalation_tickets)")}
+        legacy = bool(columns) and "review_requested_at" not in columns
+        if legacy:
+            db.execute("ALTER TABLE escalation_tickets RENAME TO escalation_tickets_legacy")
+        db.execute(escalation_schema)
+        if legacy:
+            db.execute("""INSERT INTO escalation_tickets
+                          (id, session_id, priority, reason, summary, status, created_at, idempotency_key)
+                          SELECT id, session_id, priority, reason, summary, status, created_at, idempotency_key
+                          FROM escalation_tickets_legacy""")
+            db.execute("DROP TABLE escalation_tickets_legacy")
 
 
 @contextmanager

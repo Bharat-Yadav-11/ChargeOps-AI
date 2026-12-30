@@ -79,18 +79,6 @@ BEGIN
         AND booked.starts_at < requested.ends_at AND booked.ends_at > requested.starts_at;
 END;
 
-CREATE TABLE IF NOT EXISTS escalation_tickets (
-    id TEXT PRIMARY KEY,
-    session_id TEXT NOT NULL,
-    priority TEXT NOT NULL CHECK (priority IN ('normal', 'high', 'urgent')),
-    reason TEXT NOT NULL,
-    summary TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status = 'open'),
-    created_at TEXT NOT NULL,
-    idempotency_key TEXT NOT NULL,
-    UNIQUE (session_id, idempotency_key)
-);
-
 CREATE TABLE IF NOT EXISTS booking_reschedules (
     session_id TEXT NOT NULL,
     request_id TEXT NOT NULL,

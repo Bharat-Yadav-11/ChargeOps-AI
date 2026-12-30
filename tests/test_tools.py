@@ -5,7 +5,7 @@ from threading import Barrier
 
 import pytest
 
-from agent.schemas import ReservationGrant, ToolContext
+from agent.schemas import IncidentGrant, ReservationGrant, ToolContext
 from agent.tools import BookingTools
 from database.db import connect
 from database.seed import DEMO_BOOKING_ID, seed
@@ -115,10 +115,12 @@ def test_two_connections_cannot_reserve_same_unit_slot(tmp_path):
 def test_escalation_is_idempotent_and_persists_standard_summary(tools):
     args = {"reason": "emergency", "priority": "normal", "request_summary": "Smoke from a charger, name@example.invalid"}
     assert tools.execute("escalate_to_human", args | {"priority": "now"}, CONTEXT).status == "invalid_arguments"
-    result = tools.execute("escalate_to_human", args, CONTEXT)
+    assert tools.execute("escalate_to_human", args, CONTEXT).status == "incident_not_applicable"
+    authorized = replace(CONTEXT, incident=IncidentGrant(frozenset({"emergency"})))
+    result = tools.execute("escalate_to_human", args, authorized)
     assert result.status == "escalated"
     assert result.data["priority"] == "urgent"
     assert "example.invalid" not in result.data["summary"]
-    assert tools.execute("escalate_to_human", args, CONTEXT) == result
+    assert tools.execute("escalate_to_human", args, authorized) == result
     assert tools.session_records(CONTEXT.session_id)[1] == [result.data]
     assert tools.execute("drop_database", {}, CONTEXT).status == "unknown_tool"

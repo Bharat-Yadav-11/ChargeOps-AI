@@ -7,13 +7,14 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from agent.guardrails import POLICY_OVERRIDE, PRIVATE_DATA, SAFETY_SIGNALS, reported_incident_reasons, scrub
+from agent.guardrails import POLICY_OVERRIDE, has_private_data, reported_incident, scrub
 from agent.provider import Call, Model, ModelError
 from agent.router import RoutingEvent
-from agent.schemas import Availability, Outcome, ReservationGrant, ToolContext, ToolResult
+from agent.schemas import Availability, IncidentGrant, Outcome, ReservationGrant, TicketResolutionGrant, ToolContext, ToolResult
 from agent.state import (
     ACCEPT, BOOK, CANCEL_BOOKING, READ_ONLY, REPEAT_BOOK, RESCHEDULE, STOP, Conversation, Facts, Offer,
 )
+from agent.ticket_intent import TicketRequest, ticket_request
 from agent.tools import TOOLS, BookingTools
 from database.db import INDIA, now_india
 from database.seed import VEHICLES, ZONES
@@ -37,7 +38,7 @@ QUESTIONS = {
 }
 TOOL_PUBLIC_FIELDS = {
     "pincode", "vehicle_model", "date", "preferred_time", "energy_kwh", "slot_id", "location",
-    "booking_id", "new_slot_id", "reason", "priority",
+    "booking_id", "new_slot_id", "ticket_id", "reason", "priority",
 }
 QUOTA_ERRORS = {"provider_quota", "provider_daily_quota", "daily_budget", "quota_wait", "session_limit"}
 FORMAT_ERRORS = {"invalid_model_result", "empty_response"}
@@ -95,7 +96,7 @@ class Turn:
     emergency: bool
     customer_messages: tuple[str, ...]
     cancellation: bool = False
-    incident_reasons: frozenset[str] = frozenset()
+    ticket_id: str | None = None
     replay_booking_id: str | None = None
     activity: list[Activity] = field(default_factory=list)
     requests: int = 0
@@ -103,6 +104,11 @@ class Turn:
     input_tokens: int | None = None
     output_tokens: int | None = None
     version: str | None = None
+
+    @property
+    def incident_reasons(self) -> frozenset[str]:
+        incident = self.context.incident
+        return incident.reasons - {"exceptional_request"} if incident else frozenset()
 
     def latest(self, tool: str, *statuses: str) -> ToolResult | None:
         return next((item.result for item in reversed(self.activity)
@@ -177,6 +183,20 @@ def _formatted_time(value: str) -> str:
     return datetime.fromisoformat(value).strftime("%d %b %Y at %H:%M IST")
 
 
+def _ticket_text(record: dict) -> str:
+    statuses = {
+        "open": "open",
+        "pending_review": "pending simulated operator review",
+        "resolved": "resolved by a simulated operator",
+    }
+    return f"Simulated ticket {record['ticket_id']} is {statuses[record['status']]}."
+
+
+def _ticket_choices(records: list[dict]) -> str:
+    choices = ", ".join(f"{item['ticket_id']} ({item['reason'].replace('_', ' ')})" for item in records)
+    return f"Which ticket do you mean? Provide one ticket ID: {choices}."
+
+
 def _write_text(result: ToolResult) -> str:
     data = result.data
     if result.status == "escalated":
@@ -223,11 +243,17 @@ class Agent:
     def _execute(self, call: Call, turn: Turn, *, recovery: bool = False) -> ToolResult:
         started = monotonic()
         grant, authorization = turn.grant() if call.name in {"create_booking", "reschedule_booking"} else (None, None)
-        context = replace(turn.context, grant=grant, writes_allowed=not (turn.emergency or turn.cancellation))
+        context = replace(turn.context, grant=grant,
+                          writes_allowed=not (turn.emergency or turn.cancellation or turn.ticket_id is not None))
+        if recovery and not turn.emergency:
+            context = replace(context, incident=IncidentGrant(frozenset({"service_error"})))
         arguments = call.arguments
         proposed_schedule = None
         if call.name == "get_booking" and turn.facts.bookings != {str(arguments.get("booking_id", ""))}:
             result = ToolResult("authorization_required", error="Ask the customer for the demo booking ID.")
+        elif call.name in {"get_escalation_ticket", "resolve_escalation_ticket"} and (
+                turn.ticket_id is None or turn.ticket_id != arguments.get("ticket_id")):
+            result = ToolResult("authorization_required", error="Ask the customer to identify the demo ticket.")
         elif turn.emergency and call.name == "escalate_to_human":
             arguments = {"reason": "emergency", "priority": "urgent", "request_summary": "Potential emergency"}
             result = self.tools.execute(call.name, arguments, context)
@@ -268,12 +294,53 @@ class Agent:
         ))
         return result
 
+    def _follow_ticket(self, request: TicketRequest, turn: Turn, conversation: Conversation) -> tuple[Outcome, str, dict]:
+        if request.invalid_reference:
+            conversation.pending_ticket_action = request.action
+            return Outcome.NEEDS_CLARIFICATION, "Please enter the complete demo ticket ID.", {}
+        if len(request.ticket_ids) > 1:
+            conversation.pending_ticket_action = request.action
+            return Outcome.NEEDS_CLARIFICATION, "Please choose one ticket ID for this request.", {}
+        if request.ticket_ids:
+            ticket_id = request.ticket_ids[0]
+        else:
+            tickets = [item for item in self.tools.tickets_for_session(conversation.session_id)
+                       if request.reason is None or item["reason"] == request.reason]
+            candidates = [item for item in tickets if item["status"] != "resolved"] or tickets
+            if len(candidates) != 1:
+                conversation.pending_ticket_action = request.action
+                text = _ticket_choices(candidates) if candidates else "I could not identify a matching demo ticket. What is its ticket ID?"
+                return Outcome.NEEDS_CLARIFICATION, text, {}
+            ticket_id = candidates[0]["ticket_id"]
+
+        conversation.pending_ticket_action = None
+        turn.ticket_id = ticket_id
+        if request.action == "request_review" and not turn.emergency:
+            turn.context = replace(turn.context, ticket_resolution=TicketResolutionGrant(ticket_id, "request_review"))
+            result = self._execute(Call("resolve_escalation_ticket", {"ticket_id": ticket_id}), turn)
+        else:
+            result = self._execute(Call("get_escalation_ticket", {"ticket_id": ticket_id}), turn)
+        if result.status == "ticket_not_found":
+            return Outcome.UNSUPPORTED_REQUEST, result.error, {}
+        if result.status not in {"ticket_found", "ticket_review_requested", "ticket_resolved"}:
+            return Outcome.ERROR, "The demo could not verify the ticket or save its review request.", {}
+
+        text = _ticket_text(result.data)
+        if turn.emergency:
+            text += " The reported immediate concern needs attention. Contact local emergency services directly if there is danger."
+        elif result.status == "ticket_review_requested":
+            text += " The operator can review and close it in the sandbox."
+        elif request.action == "reported_resolution" and result.data["status"] == "open":
+            text += " You can request a simulated operator review if you want it closed."
+        outcome = Outcome.TICKET_REVIEW_REQUESTED if result.status == "ticket_review_requested" else Outcome.TICKET_FOUND
+        return outcome, text, result.data
+
     def run(self, conversation: Conversation, message: str) -> Reply:
         request_id = uuid4().hex
         user = scrub(message)
         if len(message) > MAX_MESSAGE or not user:
             return Reply(request_id, Outcome.NEEDS_CLARIFICATION, "Enter a demo request of up to 800 characters.", ())
-        if PRIVATE_DATA.search(message):
+        if has_private_data(message):
             return Reply(request_id, Outcome.UNSUPPORTED_REQUEST, "Please resend with synthetic details only.", ())
         if POLICY_OVERRIDE.search(user):
             return Reply(request_id, Outcome.UNSUPPORTED_REQUEST,
@@ -301,25 +368,36 @@ class Agent:
         elif offer and not (latest.dates and len(latest.times) == 1 and BOOK.search(user)):
             # A pending alternative cannot be implicitly accepted by another model tool proposal.
             action = None
-        emergency = bool(SAFETY_SIGNALS.search(user))
+        incident = reported_incident(user)
+        emergency = bool(incident and "emergency" in incident.reasons)
+        ticket = ticket_request(user, conversation.recent_ticket_id is not None, conversation.pending_ticket_action)
         customer_messages = (user,) if new_request else (*conversation.pending_messages, user)
-        turn = Turn(ToolContext(conversation.session_id, request_id, now), facts, action, offer, accepted,
-                    emergency, customer_messages, cancellation=cancellation,
-                    incident_reasons=reported_incident_reasons(user))
+        turn = Turn(ToolContext(conversation.session_id, request_id, now, incident=incident if ticket is None else None),
+                    facts, action, offer, accepted, emergency, customer_messages, cancellation=cancellation)
         session = None
 
         def finish(outcome: Outcome, text: str, data: dict | None = None, pending: Offer | None = None,
                    error: str | None = None, preserve_pending: bool = False) -> Reply:
             conversation.api_calls += turn.api_calls
             pending_action = pending.action if pending and pending.action else action
-            conversation.finish(user, text, outcome, facts, pending_action, pending, customer_messages,
-                                preserve_pending=preserve_pending)
+            if ticket:
+                conversation.finish(user, text, outcome, conversation.facts, conversation.action, conversation.offer,
+                                    conversation.pending_messages, preserve_pending=True)
+            else:
+                conversation.finish(user, text, outcome, facts, pending_action, pending, customer_messages,
+                                    preserve_pending=preserve_pending)
             if data and outcome in {Outcome.BOOKED, Outcome.RESCHEDULED}:
                 conversation.recent_booking = dict(data)
+            elif data and outcome in {Outcome.ESCALATED, Outcome.TICKET_FOUND, Outcome.TICKET_REVIEW_REQUESTED}:
+                conversation.recent_ticket_id = data["ticket_id"]
             return Reply(request_id, outcome, text, tuple(turn.activity), data or {}, turn.requests, turn.api_calls,
                          turn.input_tokens, turn.output_tokens, turn.version, error,
                          active_model=getattr(session, "active_model", None),
                          routing_events=tuple(getattr(session, "events", ())))
+
+        if ticket:
+            outcome, text, data = self._follow_ticket(ticket, turn, conversation)
+            return finish(outcome, text, data)
 
         if cancellation and not (emergency or turn.incident_reasons):
             return finish(Outcome.UNSUPPORTED_REQUEST, CANCELLATION_REPLY)
@@ -383,6 +461,8 @@ class Agent:
                 "vehicle_models": [name for key, name, _ in VEHICLES if key in facts.vehicles],
                 "pins": sorted(facts.pins), "dates": sorted(facts.dates), "times_ist": sorted(facts.times),
                 "energy_kwh": sorted(facts.energies), "booking_ids": sorted(facts.bookings),
+                "reported_incidents": sorted(incident.reasons) if incident else [],
+                "recent_ticket_id": conversation.recent_ticket_id,
             },
             "pending_offer": [item["starts_at"] for item in offer.result["slots"]] if offer else None,
             "accepted_slot": {**accepted, "energy_kwh": offer.result["energy_kwh"],
@@ -439,6 +519,14 @@ class Agent:
                 result = self._execute(call, turn)
                 if result.status in WRITE_OUTCOMES:
                     return finish(WRITE_OUTCOMES[result.status], _write_text(result), result.data)
+                if result.status == "escalation_exists":
+                    text = _ticket_text(result.data)
+                    if emergency:
+                        text += " If there is immediate danger, contact local emergency services directly."
+                    return finish(Outcome.TICKET_FOUND, text, result.data)
+                if result.status == "ticket_ambiguous":
+                    conversation.pending_ticket_action = "lookup"
+                    return finish(Outcome.NEEDS_CLARIFICATION, _ticket_choices(result.data["tickets"]))
                 if result.status == "same_time":
                     return finish(Outcome.BOOKING_FOUND, "This booking already starts at the requested time. " +
                                   _write_text(ToolResult("booking_found", result.data)), result.data)
@@ -504,6 +592,9 @@ class Agent:
             return finish(Outcome.NEEDS_CLARIFICATION, "Please tell me " + " and ".join(gaps) + ".", error=error)
         if action == "book" and not facts.vehicles and final_outcome == "UNSUPPORTED_REQUEST":
             return finish(Outcome.NEEDS_CLARIFICATION, "Please tell me the EV model.")
+        if "incident_not_applicable" in evidence_statuses:
+            return finish(Outcome.NEEDS_CLARIFICATION,
+                          "Are you reporting a new incident or asking about an existing ticket? Include the ticket ID if available.")
         if final_outcome == "UNSUPPORTED_REQUEST" or STOP.search(user):
             return finish(Outcome.UNSUPPORTED_REQUEST, "This demo handles charging bookings, lookups and rescheduling.")
         if offer and accepted:

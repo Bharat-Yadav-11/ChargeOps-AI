@@ -4,6 +4,7 @@ from datetime import date, datetime, time, timedelta
 import re
 
 from agent.schemas import Outcome
+from agent.ticket_intent import TicketAction
 from database.seed import VEHICLES, ZONES
 from database.vehicle_names import vehicle_name_key, vehicle_name_keys
 
@@ -191,6 +192,8 @@ class Conversation:
     offer: Offer | None = None
     pending_messages: tuple[str, ...] = ()
     recent_booking: dict | None = None
+    recent_ticket_id: str | None = None
+    pending_ticket_action: TicketAction | None = None
     turns: int = 0
     api_calls: int = 0
 
