@@ -1,3 +1,4 @@
+from datetime import datetime
 import os
 from uuid import uuid4
 
@@ -8,9 +9,10 @@ from agent.guardrails import scrub
 from agent.orchestrator import Agent
 from agent.provider import DEFAULT_MODEL
 from agent.router import DEFAULT_COOLDOWN, ModelRouter, gemini_router
+from agent.schemas import TicketResolutionGrant, ToolContext
 from agent.state import Conversation
 from agent.tools import BookingTools
-from database.db import connect, now_india
+from database.db import INDIA, connect, now_india
 from database.seed import seed
 
 st.set_page_config(page_title="ChargeOps AI", layout="centered")
@@ -78,6 +80,12 @@ def display_activity(reply) -> None:
             st.json(details, expanded=False)
 
 
+def display_ist(timestamp: str) -> str:
+    value = datetime.fromisoformat(timestamp).astimezone(INDIA)
+    clock = value.strftime("%I:%M %p").lstrip("0")
+    return f"{value:%d %b %Y}, {clock} IST"
+
+
 def display_reply(reply) -> None:
     st.badge(reply.outcome.value.replace("_", " ").title())
     st.write(reply.text)
@@ -128,7 +136,7 @@ for user_text, reply in st.session_state.transcript:
     with st.chat_message("assistant"):
         display_reply(reply)
 
-typed = st.chat_input("Ask to book, find or reschedule a demo charge", max_chars=800, disabled=not ready)
+typed = st.chat_input("Ask about a demo booking or escalation ticket", max_chars=800, disabled=not ready)
 message = typed or selected
 if message and provider is not None:
     with st.chat_message("user"):
@@ -139,13 +147,38 @@ if message and provider is not None:
         display_reply(reply)
     st.session_state.transcript.append((scrub(message), reply))
 
-bookings, tickets = st.session_state.tools.session_records(st.session_state.conversation.session_id)
+tools = st.session_state.tools
+owner = st.session_state.conversation.session_id
+bookings, tickets = tools.session_records(owner)
 with st.expander("Current demo bookings", expanded=True):
     st.dataframe(
-        [{key: item[key] for key in ("booking_id", "vehicle_model", "pincode", "starts_at", "energy_kwh", "status")}
+        [{"booking_id": item["booking_id"], "vehicle_model": item["vehicle_model"], "pincode": item["pincode"],
+          "starts_at": display_ist(item["starts_at"]), "energy_kwh": item["energy_kwh"], "status": item["status"]}
          for item in bookings],
         width="stretch", hide_index=True,
     )
+with st.expander("Simulated operator review"):
+    st.caption("This separate control acts as the operator for your demo session.")
+    pending_ids = [item["ticket_id"] for item in tickets if item["status"] == "pending_review"]
+    if pending_ids:
+        with st.form("operator_ticket_review"):
+            selected_ticket = st.selectbox("Ticket pending review", pending_ids)
+            confirmed = st.checkbox("I completed this simulated ticket review")
+            closed = st.form_submit_button("Close reviewed ticket")
+        if closed and confirmed and selected_ticket in pending_ids:
+            context = ToolContext(owner, uuid4().hex, now_india(),
+                                  ticket_resolution=TicketResolutionGrant(selected_ticket, "operator_close"))
+            result = tools.execute("resolve_escalation_ticket", {"ticket_id": selected_ticket}, context)
+            if result.status == "ticket_resolved":
+                st.success(f"{selected_ticket} resolved by the simulated operator.")
+                tickets = tools.tickets_for_session(owner)
+            else:
+                st.error(result.error or "The demo could not close this ticket.")
+        elif closed:
+            st.warning("Confirm that you completed the simulated review before closing the ticket.")
+    else:
+        st.caption("There are no tickets pending review in this session.")
+
 with st.expander("Simulated escalation tickets"):
     if tickets:
         st.dataframe(tickets, width="stretch", hide_index=True)

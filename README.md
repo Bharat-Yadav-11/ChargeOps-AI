@@ -8,7 +8,7 @@ flowchart LR
     S --> A[Bounded Python agent]
     A <--> M[Model router]
     M <--> G[Gemini API]
-    A --> T[Six validated tools]
+    A --> T[Validated booking and ticket tools]
     T <--> D[(Session-local SQLite)]
     T --> R[Verified reply and tool activity]
     R --> S
@@ -58,8 +58,11 @@ Across a model switch, the agent sends the customer context and verified tool re
 - **Alternatives** — “Please book 20 kWh for my Nexon EV tomorrow at 6 PM at demo PIN 122011.” Follow up with “I'll take option 1.”
 - **Look up or reschedule** — Try “Show my booking CO-DEMO-001” or “Move booking CO-DEMO-001 to tomorrow at 4 PM.”
 - **Escalate** — “The demo charging connector appears damaged and charging stopped.”
+- **Review a ticket** — Ask for its current status, or say “Please close ticket TK-…” using the reference in the confirmation. The request moves that ticket to `pending_review`. In **Simulated operator review**, select the same ticket, check that the simulated review is complete, and close it. The persisted ticket table then shows `resolved`.
 
-Open **Tool activity** under a response to inspect tool names, sanitized inputs and outputs, timing, and booking authorization. **Reset demo data** reseeds the current sandbox and keeps its usage budget.
+Open **Tool activity** under a response to inspect tool names, sanitized inputs and outputs, timing, and booking authorization. The bookings table shows dates and 12-hour times in IST. **Reset demo data** reseeds the current sandbox and keeps its usage budget.
+
+Ticket follow-ups are scoped to the current session. The customer can look up a ticket or request review. Statements that an issue is fixed show the persisted status. Closing a ticket requires the separate simulated operator action after a review request. An ambiguous request asks for a ticket ID. Repeated reports reuse an active ticket for the same incident type unless the customer reports a distinct incident. An exact replay returns its original ticket.
 
 ## Demo policies
 

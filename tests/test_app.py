@@ -2,6 +2,8 @@ from streamlit.testing.v1 import AppTest
 
 from agent import router
 from agent.provider import ModelError
+from agent.schemas import IncidentGrant, TicketResolutionGrant, ToolContext
+from database.db import now_india
 from database.seed import DEMO_BOOKING_ID
 from tests.test_model_router import FakeClock, StubModel, route
 from tests.test_orchestrator import calls
@@ -39,3 +41,33 @@ def test_sandbox_shows_active_model_and_fallback(monkeypatch):
     assert any("Model · secondary" in label for label in captions)
     assert any("Fallback · primary → secondary" in label for label in captions)
     assert primary.requests == secondary.requests == 1
+
+
+def test_sandbox_requires_operator_confirmation_and_shows_ticket_and_ist_status(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "your_api_key")
+    page = AppTest.from_file("../app.py", default_timeout=10).run()
+    tools = page.session_state.tools
+    owner = page.session_state.conversation.session_id
+    now = now_india()
+    args = {"reason": "technical_fault", "priority": "urgent", "request_summary": "Damaged demo connector"}
+    opened = tools.execute("escalate_to_human", args,
+                           ToolContext(owner, "incident", now, incident=IncidentGrant(frozenset({"technical_fault"}))))
+    ticket_id = opened.data["ticket_id"]
+    tools.execute("resolve_escalation_ticket", {"ticket_id": ticket_id},
+                  ToolContext(owner, "review", now, ticket_resolution=TicketResolutionGrant(ticket_id, "request_review")))
+    booking = tools.session_records(owner)[0][0]
+    noon_slot = booking["slot_id"].replace("-1000", "-1200")
+    tools.db.execute("UPDATE bookings SET slot_id = ? WHERE id = ?", (noon_slot, booking["booking_id"]))
+    page.run()
+    assert not page.exception
+    assert page.dataframe[0].value.iloc[0]["starts_at"].endswith("12:00 PM IST")
+    assert page.dataframe[1].value.iloc[0]["status"] == "pending_review"
+
+    next(button for button in page.button if button.label == "Close reviewed ticket").click().run()
+    assert page.dataframe[1].value.iloc[0]["status"] == "pending_review"
+
+    page.checkbox[0].check()
+    next(button for button in page.button if button.label == "Close reviewed ticket").click().run()
+    assert not page.exception
+    assert page.dataframe[1].value.iloc[0]["status"] == "resolved"
+    assert tools.session_records(owner)[1][0]["ticket_id"] == ticket_id
