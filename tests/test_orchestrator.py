@@ -175,6 +175,28 @@ def test_mismatched_alternative_cannot_authorize_a_later_write(sandbox):
     assert len(agent.tools.session_records(SESSION)[0]) == 1
 
 
+def test_duplicate_with_fully_reserved_time_returns_original_record(sandbox):
+    agent, state = start(sandbox, calls(("find_available_slots", SEARCH), ("create_booking", CREATE)),
+                         calls(("find_available_slots", SEARCH), ("create_booking", CREATE)))
+    first = agent.run(state, USER)
+    agent.tools.db.execute("UPDATE availability_slots SET available = 0 WHERE id = 'U02-20261231-1200'")
+    repeat = agent.run(state, USER)
+    assert repeat.outcome == Outcome.BOOKED
+    assert repeat.data == first.data
+    assert len(agent.tools.session_records(SESSION)[0]) == 2
+
+
+def test_reschedule_to_same_time_does_not_claim_a_change(sandbox):
+    lookup = {"booking_id": "CO-DEMO-001"}
+    search = SEARCH | {"date": "2027-01-01", "preferred_time": "10:00"}
+    agent, state = start(sandbox, calls(("get_booking", lookup), ("find_available_slots", search)),
+                         calls(("reschedule_booking", lookup | {"new_slot_id": "U02-20270101-1000"})))
+    reply = agent.run(state, "Move CO-DEMO-001 to 2027-01-01 at 10 AM.")
+    assert reply.outcome == Outcome.BOOKING_FOUND
+    assert reply.data["slot_id"] == "U01-20270101-1000"
+    assert reply.activity[-1].result.status == "same_time"
+
+
 def test_sdk_content_and_call_id_round_trip():
     class Limiter:
         def acquire(self, deadline):

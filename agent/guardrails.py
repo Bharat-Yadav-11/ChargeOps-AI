@@ -18,4 +18,4 @@ SAFETY_SIGNALS = re.compile(
 
 
 def scrub(value: str) -> str:
-    return PRIVATE_DATA.sub("[redacted]", " ".join(value.split()))
+    return PRIVATE_DATA.sub("[redacted]", " ".join(value.replace("’", "'").split()))

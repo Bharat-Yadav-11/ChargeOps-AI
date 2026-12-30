@@ -265,14 +265,21 @@ class Agent:
                 result = self._execute(call, turn)
                 if result.status in WRITE_OUTCOMES:
                     return finish(WRITE_OUTCOMES[result.status], _write_text(result), result.data)
+                if result.status == "same_time":
+                    return finish(Outcome.BOOKING_FOUND, "This booking already starts at the requested time. " +
+                                  _write_text(ToolResult("booking_found", result.data)), result.data)
                 responses.append(result.as_dict())
+                if result.status == "storage_error":
+                    break
+            if responses[-1]["status"] == "storage_error":
+                break
             session.respond(generated.calls, responses)
         else:
             error = "model_budget" if monotonic() < deadline else "turn_timeout"
 
         storage_error = any(item.result.status == "storage_error" for item in turn.activity)
         if emergency or storage_error or error:
-            if len(turn.activity) < MAX_TOOLS:
+            if len(turn.activity) < MAX_TOOLS and not turn.latest("escalate_to_human", "storage_error"):
                 fallback = self._execute(Call("escalate_to_human", {
                     "reason": "service_error", "priority": "normal", "request_summary": "Agent could not complete the request",
                 }), turn)
@@ -280,6 +287,8 @@ class Agent:
                     notice = _write_text(fallback)
                     if error in QUOTA_ERRORS:
                         notice = "The demo has reached a Gemini usage limit. Try again later. " + notice
+                    elif error == "provider_configuration":
+                        notice = "The demo server could not access its configured Gemini model. " + notice
                     return finish(Outcome.ESCALATED, notice, fallback.data, error=error or ("storage_error" if storage_error else None))
             return finish(Outcome.ERROR, "The demo could not verify or save this request. Please try again later.",
                           error=error or ("storage_error" if storage_error else "unverified_emergency"))
@@ -295,9 +304,11 @@ class Agent:
             available = self._execute(Call("find_available_slots", next(
                 item.arguments for item in reversed(turn.activity) if item.tool == "find_available_slots"
             )), turn)
-        if available and available.status in {"exact", "alternatives", "unavailable"} and (
-            available.status != "exact" or action is None or decision.get("outcome") == "ALTERNATIVES_OFFERED" or conflict
-        ):
+        lookup_record = lookup.data if lookup else {}
+        if (available and available.status in {"exact", "alternatives", "unavailable"}
+                and turn.matches_request(available.data, lookup_record)
+                and (available.status != "exact" or action is None
+                     or decision.get("outcome") == "ALTERNATIVES_OFFERED" or conflict)):
             data = available.data
             choices = data["slots"][:1] if available.status == "exact" else data["slots"]
             data = data | {"slots": choices}
@@ -309,8 +320,8 @@ class Agent:
                               for i, slot in enumerate(choices, 1))
             prior_action = action or (offer.action if offer else None)
             pending = None
-            if available.status != "exact" and prior_action and turn.matches_request(data, lookup.data if lookup else {}):
-                pending = Offer(data, prior_action, lookup.data["booking_id"] if lookup else None)
+            if available.status != "exact" and prior_action:
+                pending = Offer(data, prior_action, lookup_record.get("booking_id"))
                 label += " Choose an option to continue."
             return finish(Outcome.ALTERNATIVES_OFFERED, f"{label}\n\n{lines}", data, pending)
         if offer and action is None and not STOP.search(user) and not READ_ONLY.search(user):
@@ -325,6 +336,8 @@ class Agent:
         requested = [QUESTIONS[key] for key in missing[:4] if isinstance(key, str) and key in QUESTIONS] if isinstance(missing, list) else []
         if invalid_time:
             requested = ["a future date and time within the demo schedule"]
+        elif facts.times == {"confirm IST"}:
+            requested = [QUESTIONS["time"]]
         elif not requested or any(item.result.status == "authorization_required" for item in turn.activity):
             fields = (("pincode", facts.pins), ("vehicle", facts.vehicles), ("date", facts.dates),
                       ("time", facts.times), ("energy", facts.energies))

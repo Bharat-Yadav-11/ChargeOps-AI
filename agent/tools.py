@@ -230,7 +230,9 @@ class BookingTools:
                 args.booking_id, args.new_slot_id, args.new_slot_id
             ):
                 return ToolResult("request_conflict", error="This request has already been used.")
-            if not used and original["starts_at"] != grant.starts_at:
+            if not used and original["starts_at"] == grant.starts_at:
+                return ToolResult("same_time", original)
+            if not used:
                 failure = self._slot_for_write(args.new_slot_id, context)
                 if failure:
                     return failure
