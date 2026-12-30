@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from streamlit.testing.v1 import AppTest
 
 from agent import router
@@ -71,3 +73,40 @@ def test_sandbox_requires_operator_confirmation_and_shows_ticket_and_ist_status(
     assert not page.exception
     assert page.dataframe[1].value.iloc[0]["status"] == "resolved"
     assert tools.session_records(owner)[1][0]["ticket_id"] == ticket_id
+
+
+def test_sandbox_upgrades_an_open_session_without_resetting_it(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "retained-session-test-key")
+    model = StubModel("unused", [])
+    monkeypatch.setattr(router, "gemini_router", lambda *args, **kwargs: route(FakeClock(), model))
+    page = AppTest.from_file("../app.py", default_timeout=10).run()
+    state, tools = page.session_state.conversation, page.session_state.tools
+    owner, db = state.session_id, tools.db
+    ticket_id = "TK-000000000001"
+    db.executescript("""
+        DROP TABLE escalation_tickets;
+        CREATE TABLE escalation_tickets (
+            id TEXT PRIMARY KEY, session_id TEXT, priority TEXT, reason TEXT, summary TEXT,
+            status TEXT CHECK(status='open'), created_at TEXT, idempotency_key TEXT
+        );
+    """)
+    db.execute("INSERT INTO escalation_tickets VALUES (?, ?, 'urgent', 'technical_fault', ?, 'open', ?, 'prior-fault')",
+               (ticket_id, owner, "Old demo incident", now_india().isoformat()))
+    state.history = [("Earlier question", "Earlier answer")]
+    state.turns = 5
+    state.api_calls = 7
+    page.session_state.conversation = SimpleNamespace(**{
+        key: value for key, value in vars(state).items() if key not in {"recent_ticket_id", "pending_ticket_action"}
+    })
+    page.session_state.tools = SimpleNamespace(db=db, lock=tools.lock, new_id=tools.new_id)
+
+    page.chat_input[0].set_value(f"Please close ticket {ticket_id}.").run()
+
+    assert not page.exception
+    retained = page.session_state.conversation
+    assert retained.session_id == owner and retained.recent_ticket_id == ticket_id
+    assert retained.history[0] == ("Earlier question", "Earlier answer")
+    assert retained.turns == 6 and retained.api_calls == 7 and model.requests == 0
+    assert page.session_state.tools.db is db
+    assert page.dataframe[0].value.iloc[0]["booking_id"] == DEMO_BOOKING_ID
+    assert page.dataframe[1].value[["ticket_id", "status"]].values.tolist() == [[ticket_id, "pending_review"]]

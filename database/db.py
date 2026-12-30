@@ -19,6 +19,10 @@ def connect(path: str | Path = ":memory:") -> sqlite3.Connection:
 
 def initialize(db: sqlite3.Connection) -> None:
     db.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+    initialize_escalations(db)
+
+
+def initialize_escalations(db: sqlite3.Connection) -> None:
     escalation_schema = Path(__file__).with_name("escalations.sql").read_text(encoding="utf-8")
     with transaction(db):
         columns = {row[1] for row in db.execute("PRAGMA table_info(escalation_tickets)")}

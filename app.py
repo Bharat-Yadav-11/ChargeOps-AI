@@ -1,3 +1,4 @@
+from dataclasses import fields
 from datetime import datetime
 import os
 from uuid import uuid4
@@ -12,7 +13,7 @@ from agent.router import DEFAULT_COOLDOWN, ModelRouter, gemini_router
 from agent.schemas import TicketResolutionGrant, ToolContext
 from agent.state import Conversation
 from agent.tools import BookingTools
-from database.db import INDIA, connect, now_india
+from database.db import INDIA, connect, initialize_escalations, now_india
 from database.seed import seed
 
 st.set_page_config(page_title="ChargeOps AI", layout="centered")
@@ -98,6 +99,18 @@ def display_reply(reply) -> None:
 
 if "conversation" not in st.session_state:
     reset_demo()
+else:
+    retained = st.session_state.conversation
+    if type(retained) is not Conversation:
+        values = vars(retained)
+        st.session_state.conversation = Conversation(
+            **{field.name: values[field.name] for field in fields(Conversation) if field.name in values},
+        )
+    retained_tools = st.session_state.tools
+    if type(retained_tools) is not BookingTools:
+        with retained_tools.lock:
+            initialize_escalations(retained_tools.db)
+            st.session_state.tools = BookingTools(retained_tools.db, retained_tools.new_id)
 
 st.title("ChargeOps AI")
 st.caption("Simulated EV charging operations for review. Use demo details only. Bookings and tickets stay in this session.")
