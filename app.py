@@ -58,8 +58,11 @@ def display_activity(reply) -> None:
             st.caption(f"Service status · {reply.model_error}")
         for entry in reply.activity:
             st.write(entry.tool, entry.result.status, f"{entry.milliseconds:.1f} ms")
-            st.json({"input": entry.arguments, "output": entry.result.as_dict(),
-                     "authorization": entry.authorization}, expanded=False)
+            details = {"input": entry.arguments, "output": entry.result.as_dict(),
+                       "authorization": entry.authorization}
+            if entry.proposed_schedule:
+                details["model_proposed_schedule"] = entry.proposed_schedule
+            st.json(details, expanded=False)
 
 
 def display_reply(reply) -> None:

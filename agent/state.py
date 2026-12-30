@@ -30,6 +30,19 @@ CLOCK_TIME = re.compile(
     r"(?<![\w:])(?:(\d{1,2})(?::([0-5]\d))?\s*(a\.?m\.?|p\.?m\.?)|([01]?\d|2[0-3]):([0-5]\d))(?![\w:])",
     re.I,
 )
+TIME_LABEL = r"(?:noon|midnight|(?:[01]?\d|2[0-3])(?::[0-5]\d)?(?:\s*[ap]\.?m\.?)?)"
+TIME_RANGE = re.compile(
+    rf"(?<![\w:])(?:between\s+{TIME_LABEL}\s+and\s+{TIME_LABEL}"
+    rf"|{TIME_LABEL}\s*(?:\b(?:or|to)\b|[-\u2013\u2014])\s*{TIME_LABEL})"
+    r"(?![\w:]|\s*(?:kwh|kilowatt))",
+    re.IGNORECASE,
+)
+RELATIVE_TIME = re.compile(
+    rf"\b(?:about|around|roughly|approximately|before|after|by|no (?:earlier|later) than)\s+{TIME_LABEL}"
+    r"(?![\w:]|\s*(?:kwh|kilowatt))",
+    re.IGNORECASE,
+)
+ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 BARE_TIME = re.compile(r"\b(?:at|to|for|around)\s+(\d{1,2})(?![\d:]|\s+(?:kwh|a\.?m\.?|p\.?m\.?))\b", re.I)
 RELATIVE_DAY = re.compile(r"\b(day after tomorrow|tomorrow|today|yesterday)\b")
 WEEKDAY = re.compile(r"\b(?:(this|next)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b")
@@ -55,7 +68,7 @@ def _mentioned(text: str, aliases: Collection[str]) -> set[str]:
 
 
 def _dates(message: str, today: date) -> frozenset[str]:
-    days = set(re.findall(r"\b\d{4}-\d{2}-\d{2}\b", message))
+    days = set(ISO_DATE.findall(message))
     offsets = {"yesterday": -1, "today": 0, "tomorrow": 1, "day after tomorrow": 2}
     days.update((today + timedelta(days=offsets[word])).isoformat() for word in RELATIVE_DAY.findall(message))
     for modifier, weekday in WEEKDAY.findall(message):
@@ -69,6 +82,9 @@ def _dates(message: str, today: date) -> frozenset[str]:
 def _times(message: str) -> frozenset[str]:
     if OTHER_TIME_ZONE.search(message):
         return frozenset({"confirm IST"})
+    clock_text = ISO_DATE.sub(" ", message)
+    if TIME_RANGE.search(clock_text) or RELATIVE_TIME.search(clock_text):
+        return frozenset({"confirm exact time"})
     times = set()
     for hour, minute, suffix, military_hour, military_minute in CLOCK_TIME.findall(message):
         if suffix and 1 <= int(hour) <= 12:
@@ -78,6 +94,9 @@ def _times(message: str) -> frozenset[str]:
             times.add(time(int(military_hour), int(military_minute)).strftime("%H:%M"))
     if re.search(r"\bnoon\b", message):
         times.add("12:00")
+    if re.search(r"\bmidnight\b", message):
+        # Get an explicit clock time when the calendar boundary is unclear.
+        times.add("confirm exact time")
     for hour in BARE_TIME.findall(CLOCK_TIME.sub(" ", message)):
         if 1 <= int(hour) <= 12:
             # An unqualified 6 could be AM or PM. Retain the ambiguity for the write gate.

@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import date, datetime
 import re
 from time import monotonic, sleep
 from typing import Callable, Literal
@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from agent.guardrails import POLICY_OVERRIDE, PRIVATE_DATA, SAFETY_SIGNALS, reported_incident_reasons, scrub
 from agent.provider import Call, Model, ModelError
-from agent.schemas import Outcome, ReservationGrant, ToolContext, ToolResult
+from agent.schemas import Availability, Outcome, ReservationGrant, ToolContext, ToolResult
 from agent.state import (
     ACCEPT, BOOK, CANCEL_BOOKING, READ_ONLY, REPEAT_BOOK, RESCHEDULE, STOP, Conversation, Facts, Offer,
 )
@@ -63,6 +63,7 @@ class Activity:
     result: ToolResult
     milliseconds: float
     authorization: str | None = None
+    proposed_schedule: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,22 @@ class Turn:
 
     def policy_denial(self) -> ToolResult | None:
         return next((entry.result for entry in reversed(self.activity) if entry.result.status in POLICY_DENIALS), None)
+
+    def search_schedule(self) -> dict[str, str] | ToolResult:
+        if self.accepted:
+            start = datetime.fromisoformat(self.accepted["starts_at"])
+            return {"date": start.date().isoformat(), "preferred_time": start.strftime("%H:%M")}
+        if len(self.facts.dates) != 1:
+            return ToolResult("missing_date", error="Ask for one exact charging date.")
+        requested_date = next(iter(self.facts.dates))
+        try:
+            date.fromisoformat(requested_date)
+        except ValueError:
+            return ToolResult("missing_date", error="Ask for a valid charging date.")
+        requested_time = next(iter(self.facts.times)) if len(self.facts.times) == 1 else ""
+        if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", requested_time):
+            return ToolResult("missing_time", error="Ask for one exact charging time in IST.")
+        return {"date": requested_date, "preferred_time": requested_time}
 
     def grant(self) -> tuple[ReservationGrant | None, str | None]:
         if not self.action or self.emergency or self.cancellation:
@@ -185,6 +202,11 @@ class Agent:
         if not isinstance(name, str) or not isinstance(pin, str):
             return None  # The tool schema reports malformed types.
         owned = turn.latest("get_booking", "booking_found")
+        if turn.accepted and turn.prior_offer:
+            source = turn.prior_offer.result
+            offered_vehicle = Facts(vehicles=frozenset({source["vehicle_id"]}))
+            if pin == source["pincode"] and offered_vehicle.mentions_vehicle(name, ()):
+                return None
         if turn.action == "reschedule" and owned:
             if pin == owned.data["pincode"] and Facts.from_booking(owned.data).mentions_vehicle(name, ()):
                 return None
@@ -199,12 +221,29 @@ class Agent:
         grant, authorization = turn.grant() if call.name in {"create_booking", "reschedule_booking"} else (None, None)
         context = replace(turn.context, grant=grant, writes_allowed=not (turn.emergency or turn.cancellation))
         arguments = call.arguments
+        proposed_schedule = None
         if call.name == "get_booking" and turn.facts.bookings != {str(arguments.get("booking_id", ""))}:
             result = ToolResult("authorization_required", error="Ask the customer for the demo booking ID.")
         elif turn.emergency and call.name == "escalate_to_human":
             arguments = {"reason": "emergency", "priority": "urgent", "request_summary": "Potential emergency"}
             result = self.tools.execute(call.name, arguments, context)
-        elif call.name in {"check_serviceability", "find_available_slots"}:
+        elif call.name == "find_available_slots":
+            try:
+                proposed = Availability.model_validate(arguments)
+            except ValidationError:
+                result = self.tools.execute(call.name, arguments, context)
+            else:
+                evidence_error = self._check_search_evidence(arguments, turn)
+                schedule = evidence_error or turn.search_schedule()
+                if isinstance(schedule, ToolResult):
+                    result = schedule
+                else:
+                    original = {"date": proposed.date, "preferred_time": proposed.preferred_time}
+                    if schedule != original:
+                        proposed_schedule = original
+                        arguments = arguments | schedule
+                    result = self.tools.execute(call.name, arguments, context)
+        elif call.name == "check_serviceability":
             result = self._check_search_evidence(arguments, turn) or self.tools.execute(call.name, arguments, context)
         elif call.name == "escalate_to_human" and not recovery:
             reason = arguments.get("reason")
@@ -220,7 +259,9 @@ class Agent:
         public = {key: scrub(value)[:80] if isinstance(value, str) else value for key, value in arguments.items()
                   if key in TOOL_PUBLIC_FIELDS and type(value) in {str, float, int, bool}}
         safe_name = call.name if call.name in TOOLS else "unknown_tool"
-        turn.activity.append(Activity(safe_name, public, result, (monotonic() - started) * 1000, authorization))
+        turn.activity.append(Activity(
+            safe_name, public, result, (monotonic() - started) * 1000, authorization, proposed_schedule,
+        ))
         return result
 
     def run(self, conversation: Conversation, message: str) -> Reply:
@@ -439,9 +480,9 @@ class Agent:
                           pending=offer)
         if policy:
             return finish(Outcome.UNSUPPORTED_REQUEST, policy.error or "This request is outside the demo policy.", error=error)
-        missing_evidence = {item.result.status for item in turn.activity} & {"missing_vehicle", "missing_pincode"}
-        if missing_evidence:
-            gaps = [QUESTIONS[key] for key in ("pincode", "vehicle") if f"missing_{key}" in missing_evidence]
+        evidence_statuses = {item.result.status for item in turn.activity}
+        gaps = [QUESTIONS[key] for key in ("pincode", "vehicle", "date", "time") if f"missing_{key}" in evidence_statuses]
+        if gaps:
             return finish(Outcome.NEEDS_CLARIFICATION, "Please tell me " + " and ".join(gaps) + ".", error=error)
         if action == "book" and not facts.vehicles and final_outcome == "UNSUPPORTED_REQUEST":
             return finish(Outcome.NEEDS_CLARIFICATION, "Please tell me the EV model.")
@@ -455,7 +496,7 @@ class Agent:
         requested = [QUESTIONS[key] for key in decision.missing[:4]] if decision else []
         if invalid_time:
             requested = ["a future date and time within the demo schedule"]
-        elif facts.times == {"confirm IST"}:
+        elif facts.times in ({"confirm IST"}, {"confirm exact time"}):
             requested = [QUESTIONS["time"]]
         elif not requested or any(item.result.status == "authorization_required" for item in turn.activity):
             fields = (("pincode", facts.pins), ("vehicle", facts.vehicles), ("date", facts.dates),
