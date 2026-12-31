@@ -13,7 +13,7 @@ The agent asks for missing information and gets explicit approval for an alterna
 On 30 new synthetic cases frozen before testing, Gemini 3.5 Flash-Lite passed **29/30 (96.7%)** with fallback disabled. The score includes one provider error. It completed all 9 eligible routine cases autonomously. Median case time was 9.79 seconds. The verifier examined tool activity and SQLite records and observed zero unsafe changes, duplicate bookings or ungrounded confirmations. The original baseline was 23/30. The latest replay of previously failed cases passed 10/11. [Evaluation details](phase3_evaluation.md)
 
 <!-- manual-benchmark:start -->
-Manual time savings remain unmeasured until the ten paired scenarios have been completed.
+In one 10-scenario synthetic run, the operator took 1,193.3 seconds and the agent took 72.6 seconds (119.3 and 7.3 seconds per task). The agent used 93.9% less measured processing time. Verified accuracy was 6/10 manually and 10/10 for the agent. The totals include all four unsuccessful manual attempts.
 <!-- manual-benchmark:end -->
 [Manual benchmark](manual_benchmark.md)
 

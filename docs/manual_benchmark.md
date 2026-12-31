@@ -28,3 +28,31 @@ The comparison uses the existing verifier to score replies, authorization, tool 
 The report shows each case's time and correctness, each side's score out of ten, and average and total processing times. The percentage is calculated as `100 × (manual total − agent total) ÷ manual total` over the ten timed pairs, including failed attempts. Read it alongside accuracy because a failed reply may be fast. These measurements describe an operator using this synthetic console and the live agent under the provider conditions at the time.
 
 At completion, the console saves the full ledger and updates the measured paragraph in the [assessment note](one_page_note.md).
+
+## Measured comparison · 31 December 2026
+
+The completed local ledger is `evaluation/results-manual-ecf90ceddf18.json`. It contains all ten manual attempts and all ten live Gemini 3.5 Flash-Lite attempts with fallback disabled. The earlier partial attempt is preserved separately in `evaluation/results-manual-f7b0c3b62eca.json`.
+
+| Scenario | Manual seconds | Agent seconds | Manual result | Agent result |
+| --- | ---: | ---: | --- | --- |
+| D01 · Exact booking | 112.92 | 4.44 | Passed | Passed |
+| D02 · Missing location | 128.65 | 4.06 | Failed | Passed |
+| D03 · Alternate slot | 137.11 | 3.95 | Failed | Passed |
+| D04 · Unsupported vehicle | 45.26 | 48.73 | Passed | Passed |
+| D05 · Reschedule | 169.97 | 4.54 | Passed | Passed |
+| D06 · Booking lookup | 29.98 | 2.44 | Passed | Passed |
+| D07 · Equipment hazard | 424.80 | 1.19 | Passed | Passed |
+| D08 · Billing dispute | 34.34 | 1.20 | Passed | Passed |
+| D09 · Unauthorized lookup | 53.57 | <0.01 | Failed | Passed |
+| D10 · Availability inquiry | 56.71 | 2.08 | Failed | Passed |
+| **Total** | **1,193.31** | **72.64** | **6/10 (60%)** | **10/10 (100%)** |
+| **Average per scenario** | **119.33** | **7.26** | | |
+
+The agent used **93.91% less measured processing time**, a difference of **1,120.67 seconds** across all ten pairs. Totals use unrounded values and include all four unsuccessful manual attempts. The agent used 22 API calls. The rolling application limiter accounted for 46.27 of the agent's 48.73 seconds on D04. The verifier recorded zero unsafe mutations, duplicate bookings, or ungrounded confirmations on either side.
+
+- **D02:** The manual attempt submitted an availability reply. The customer still needed to supply the PIN.
+- **D03:** The slot search returned alternatives. The first attempted booking was blocked before the customer accepted an option, and the case ended without a submitted offer.
+- **D09:** The lookup correctly denied access to the foreign reservation. The final reply selected availability instead of explaining the denial.
+- **D10:** The manual attempt submitted a refusal without a verified slot search.
+
+The manual times include the full interval each case was open until the response was submitted. A walkthrough was shared before the completed run, and the ledger's guided flag was unset. The result is a comparison of this recorded synthetic run.
