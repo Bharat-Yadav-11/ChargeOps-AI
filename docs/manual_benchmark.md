@@ -17,6 +17,8 @@ Open `http://127.0.0.1:8511`. In Git Bash, use `./.venv/Scripts/python.exe` in t
 3. Choose the customer response and press **Send response**. A verified clarification or offer exposes the customer's next scripted message immediately. Use **Unable to complete** when needed so the elapsed time and failed result are recorded.
 4. Repeat for all ten cases. The same session then runs the live single-model comparison automatically using the existing `GEMINI_API_KEY`. Configure it privately through the environment, Streamlit secrets, or the project's ignored `.env` file. The manual phase makes no Gemini requests.
 
+For a booking or move, use **Search charging slots** and click **Run tool** before selecting the booking tool. The verified times then appear as choices. The authorization checkbox confirms your choice. If you follow a walkthrough, select **Using a walkthrough** in the sidebar so the report and assessment note identify the manual run as guided.
+
 ## Timing and scoring
 
 Manual time runs from the customer message appearing to the response being submitted. It includes time spent reading, using the console and choosing an action. Agent time is the sum of processing time for the equivalent turns, including provider round trips and application throttling. Both sides receive scripted follow-ups only after a verified reply. Each case starts from a fresh database and fixture setup is outside the measured time.

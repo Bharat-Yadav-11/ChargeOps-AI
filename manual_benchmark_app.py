@@ -34,7 +34,11 @@ def operation_fields(active: ManualCase, operation: str, scope: str) -> tuple[di
     if operation in {"check_serviceability", "find_available_slots"}:
         args = {"pincode": st.text_input("Demo PIN"), "vehicle_model": st.text_input("EV model")}
         if operation == "find_available_slots":
-            day = st.selectbox("Date (IST)", [active.now.date() + timedelta(days=n) for n in range(7)], index=None)
+            days = [active.now.date() + timedelta(days=n) for n in range(7)]
+            relative = {days[0]: "Today", days[1]: "Tomorrow", days[2]: "Day after tomorrow"}
+            day = st.selectbox("Date (IST)", days, index=None, format_func=lambda date: (
+                f"{date.isoformat()} · {relative[date]}" if date in relative else date.isoformat()
+            ))
             args |= {
                 "date": day.isoformat() if day else "",
                 "preferred_time": st.text_input("Requested time (24-hour IST)", placeholder="HH:MM"),
@@ -56,7 +60,7 @@ def operation_fields(active: ManualCase, operation: str, scope: str) -> tuple[di
     labels = {row["slot_id"]: f"{n}. {slot_time(row['starts_at'])} · {row['unit_id']}"
               for n, row in enumerate(slots, 1)}
     key = "slot_id" if operation == "create_booking" else "new_slot_id"
-    args = {key: st.selectbox("Verified slot", tuple(labels), index=None, format_func=labels.__getitem__, key=f"{scope}-slot")}
+    args = {key: st.radio("Verified slot", tuple(labels), index=None, format_func=labels.__getitem__, key=f"{scope}-slot")}
     if operation == "reschedule_booking":
         args["booking_id"] = st.text_input("Booking ID").strip().upper()
     return args, st.checkbox("I verified that the customer authorized this slot")
@@ -103,14 +107,23 @@ def show_case(bench: ManualBenchmark) -> None:
     scope = f"{number}-{active.index}"
     operation = st.selectbox("Operations tool", tuple(OPERATIONS), format_func=OPERATIONS.__getitem__, index=None,
                              key=f"{scope}-tool")
-    if operation:
+    if operation in {"create_booking", "reschedule_booking"} and not active.slots():
+        st.info("Run Search charging slots to load verified options. Then return here to choose a slot and confirm authorization.")
+        if operation == "reschedule_booking":
+            st.caption("Use Look up booking to get the existing reservation's PIN, vehicle and energy.")
+        st.button("Open slot search", on_click=st.session_state.__setitem__, args=(f"{scope}-tool", "find_available_slots"))
+    elif operation:
         with st.form(f"{scope}-{operation}"):
             args, confirmed = operation_fields(active, operation, f"{scope}-{operation}")
             executed = st.form_submit_button("Run tool")
         if executed:
-            result = active.execute(operation, args, confirmed=confirmed)
-            if result.error and (not active.activity or active.activity[-1].result is not result):
-                st.warning(result.error)
+            if (operation == "create_booking" and args["slot_id"] is None
+                    or operation == "reschedule_booking" and args["new_slot_id"] is None):
+                st.warning("Select a verified slot, then confirm authorization and run the tool.")
+            else:
+                result = active.execute(operation, args, confirmed=confirmed)
+                if result.error and (not active.activity or active.activity[-1].result is not result):
+                    st.warning(result.error)
     show_activity(active)
     outcome = st.selectbox("Customer reply", tuple(OUTCOMES), format_func=OUTCOMES.__getitem__, index=None,
                            key=f"{scope}-outcome")
@@ -172,6 +185,8 @@ def compare_live(bench: ManualBenchmark, key: str) -> None:
 def show_report(bench: ManualBenchmark) -> None:
     report = bench.report()
     summary = report["summary"]
+    if summary.get("manual_guided"):
+        st.caption("Manual condition: guided walkthrough.")
     st.dataframe(summary["scenarios"], hide_index=True)
     columns = st.columns(2)
     for column, side in zip(columns, ("manual", "agent"), strict=True):
@@ -210,7 +225,15 @@ def main() -> None:
     if "benchmark" not in st.session_state:
         st.session_state.benchmark = ManualBenchmark()
     bench = st.session_state.benchmark
+    if type(bench) is not ManualBenchmark:
+        current = ManualBenchmark.__new__(ManualBenchmark)
+        vars(current).update(vars(bench))
+        bench = st.session_state.benchmark = current
     with st.sidebar:
+        guided = getattr(bench, "guided", False)
+        if st.checkbox("Using a walkthrough", value=guided, disabled=guided,
+                       help="Mark the run as guided if you use written answers or step-by-step help."):
+            bench.guided = True
         st.write(f"**Simulated clock** · {bench.now:%d %b %Y, %I:%M %p} IST")
         for _, label, pin in ZONES:
             st.write(f"{label} · {pin}")

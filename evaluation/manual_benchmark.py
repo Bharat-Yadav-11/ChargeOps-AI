@@ -240,12 +240,15 @@ class ManualBenchmark:
         self.path = PATH / f"results-manual-{uuid4().hex[:12]}.json"
         self.manual: list[dict] = []
         self.agent: list[dict] = []
+        self.guided = False
 
     def report(self) -> dict:
+        summary = paired_summary(self.cases, self.manual, self.agent)
+        summary["manual_guided"] = getattr(self, "guided", False)
         return {
             "dataset": "dev", "dataset_sha256": self.digest, "clock": self.now.isoformat(),
             "created_at": self.created_at, "agent_model": DEFAULT_MODEL, "model_fallback": False,
-            "manual": self.manual, "agent": self.agent, "summary": paired_summary(self.cases, self.manual, self.agent),
+            "manual": self.manual, "agent": self.agent, "summary": summary,
         }
 
     def save(self) -> dict:
@@ -276,8 +279,9 @@ def update_assessment(summary: dict, path: Path = ROOT / "docs" / "one_page_note
     if not marker or not closing:
         raise ValueError("Assessment note is missing the manual benchmark markers.")
     n = summary["case_count"]
+    condition = " with a walkthrough" if summary.get("manual_guided") else ""
     measured = (
-        f"The paired {n}-scenario benchmark took {summary['manual_total_seconds']:.1f} seconds manually and "
+        f"The paired {n}-scenario benchmark took {summary['manual_total_seconds']:.1f} seconds manually{condition} and "
         f"{summary['agent_total_seconds']:.1f} seconds with the agent "
         f"({summary['manual_average_seconds']:.1f} and {summary['agent_average_seconds']:.1f} seconds per task). "
         f"Time saved was {savings:.1f}%. Verified accuracy was {summary['manual_passed']}/{n} for the operator "

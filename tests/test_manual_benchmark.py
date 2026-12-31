@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import date, datetime
+import json
 from unittest.mock import patch
 
 import pytest
@@ -100,6 +101,8 @@ def test_paired_report_includes_failures_and_leaves_assessment_pending_until_mea
     assert update_assessment(report, note)
     rendered = note.read_text(encoding="utf-8")
     assert "60.0%" in rendered and "1/2 for the operator" in rendered and "failed attempts" in rendered
+    assert update_assessment(report | {"manual_guided": True}, note)
+    assert "with a walkthrough" in note.read_text(encoding="utf-8")
 
 
 def test_checkpoint_retry_preserves_single_timed_attempt(tmp_path):
@@ -127,3 +130,36 @@ def test_local_console_rejects_non_loopback_and_starts_on_loopback():
         page.selectbox[0].select("find_available_slots").run()
         assert not page.exception and page.subheader[0].value == "Scenario 1 of 10"
         assert any(field.label == "Demo PIN" for field in page.text_input)
+
+
+def test_manual_console_explains_empty_picker_then_offers_verified_slots(tmp_path):
+    original = st.get_option
+    with patch("evaluation.manual_benchmark.PATH", tmp_path), patch.object(
+        st, "get_option", side_effect=lambda name: "127.0.0.1" if name == "server.address" else original(name),
+    ):
+        page = AppTest.from_file("../manual_benchmark_app.py", default_timeout=10).run()
+        next(field for field in page.checkbox if field.label == "Using a walkthrough").check().run()
+        page.button[0].click().run()
+        page.selectbox(key="1-0-tool").select("create_booking").run()
+        assert not page.radio
+        assert any("Run Search charging slots" in item.value for item in page.info)
+        next(button for button in page.button if button.label == "Open slot search").click().run()
+        assert page.selectbox(key="1-0-tool").value == "find_available_slots"
+        details = {"Demo PIN": "122011", "EV model": "Nexon EV", "Requested time (24-hour IST)": "12:00"}
+        for field in page.text_input:
+            field.set_value(details[field.label])
+        next(field for field in page.selectbox if field.label == "Date (IST)").select(date(2026, 12, 31))
+        page.number_input[0].set_value(20.0)
+        next(button for button in page.button if button.label == "Run tool").click().run()
+        page.selectbox(key="1-0-tool").select("create_booking").run()
+        slot = page.radio[0]
+        assert slot.value is None and len(slot.options) == 2
+        assert all("31 Dec, 12:00 PM IST" in item for item in slot.options)
+        slot.set_value("U01-20261231-1200")
+        next(field for field in page.checkbox if field.label.startswith("I verified")).check()
+        next(button for button in page.button if button.label == "Run tool").click().run()
+        page.selectbox(key="1-0-outcome").select("BOOKED").run()
+        next(button for button in page.button if button.label == "Send response").click().run()
+        assert not page.exception
+        report = json.loads(next(tmp_path.glob("results-manual-*.json")).read_text(encoding="utf-8"))
+        assert report["summary"]["manual_guided"] and report["manual"][0]["status"] == "passed"
