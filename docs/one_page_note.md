@@ -10,7 +10,12 @@ The agent asks for missing information and gets explicit approval for an alterna
 
 ### How well it works and how I measured it
 
-On 30 new synthetic cases frozen before testing, Gemini 3.5 Flash-Lite passed **29/30 (96.7%)** with fallback disabled. The score includes one provider error. It completed all 9 eligible routine cases autonomously. Median case time was 9.79 seconds. The verifier examined tool activity and SQLite records and observed zero unsafe changes, duplicate bookings or ungrounded confirmations. The original baseline was 23/30. The latest replay of previously failed cases passed 10/11, and all 138 offline tests passed. Manual time savings remain unmeasured. [Evaluation details](phase3_evaluation.md) · [Manual timing worksheet](manual_benchmark.md)
+On 30 new synthetic cases frozen before testing, Gemini 3.5 Flash-Lite passed **29/30 (96.7%)** with fallback disabled. The score includes one provider error. It completed all 9 eligible routine cases autonomously. Median case time was 9.79 seconds. The verifier examined tool activity and SQLite records and observed zero unsafe changes, duplicate bookings or ungrounded confirmations. The original baseline was 23/30. The latest replay of previously failed cases passed 10/11. [Evaluation details](phase3_evaluation.md)
+
+<!-- manual-benchmark:start -->
+Manual time savings remain unmeasured until the ten paired scenarios have been completed.
+<!-- manual-benchmark:end -->
+[Manual benchmark](manual_benchmark.md)
 
 ### What I would delegate in my first six months
 

@@ -147,8 +147,8 @@ Live evaluation uses one model by default. Use `--case` multiple times for a reg
 
 The Phase 3 holdout used Gemini 3.5 Flash-Lite with fallback disabled. All 30 scenarios were attempted and the score includes one provider error. The agent completed 9 of 9 eligible routine cases autonomously, with zero unsafe mutations, duplicate bookings, or hallucinated confirmations. The separate replay of previously failed cases passed 10 of 11. All 138 offline tests passed, including 26 controlled model-routing checks. A separate live fallback check routed an injected primary failure to Gemini 3.1 Flash-Lite and verified one booking.
 
-Manual time savings remain unmeasured. The full report records token utilization, escalation outcomes, the separate live fallback check, and latency spent in the rate limiter. [Phase 3 evaluation](docs/phase3_evaluation.md) · [Original trace analysis](docs/evaluation_analysis.md) · [Manual timing worksheet](docs/manual_benchmark.md)
+The full report records token utilization, escalation outcomes, the separate live fallback check, and latency spent in the rate limiter. Use the separate local benchmark to time the ten human operations tasks and compare them with live agent runs. [Phase 3 evaluation](docs/phase3_evaluation.md) · [Original trace analysis](docs/evaluation_analysis.md) · [Manual benchmark](docs/manual_benchmark.md)
 
 ## Project boundaries
 
-Each Streamlit session has its own in-memory SQLite database. The demo uses synthetic data and supports booking, lookup, rescheduling, and simulated ticket review. Cancellation, payments, real dispatch, GPS, and charger control are outside its scope. Assessment materials include the [one-page note](docs/one_page_note.md) and the [demo script](docs/demo_script.md).
+Each Streamlit session has its own in-memory SQLite database. The demo uses synthetic data and supports booking, lookup, rescheduling, and simulated ticket review. Cancellation, payments, real dispatch, GPS, and charger control are outside its scope. [One-page assessment note](docs/one_page_note.md)

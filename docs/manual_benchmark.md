@@ -1,23 +1,28 @@
 # Manual time benchmark
 
-**Status** — Unmeasured. Bharat records the manual times and pairs them with verified live agent timings.
+Use this separate localhost console to measure how long a human operator and ChargeOps AI take to handle the ten frozen [development scenarios](../evaluation/dev_cases.json). Both sides start each scenario with fresh synthetic records, the same booked inventory and the same fixed IST clock.
 
-Use the ten requests in the [development scenarios](../evaluation/dev_cases.json). For every case, give the operator and the live agent separate freshly seeded databases using the case's fixed IST clock. Show each customer turn at the same decision point. For the manual run, inspect the synthetic zones, vehicles, slots and bookings and perform the same allowed SQLite operations through the validated tools. For a write, independently verify the customer's intent and terms before issuing the equivalent reservation grant. Record a ticket for faults or disputes. Record the verified outcome before stopping the timer.
+## Start the benchmark
 
-Start when the operator or agent receives the first message. Stop at the expected persisted action or the final requested informational response. Feed the scripted follow-up immediately when the operator or agent asks for it. If there is customer waiting time, track it separately and subtract it consistently. Record failures and retries, including the elapsed time and whether the operation met its expected outcome. The live report includes a per-turn execution time under `turns[].seconds` for the agent. Sum those values for the agent's active time.
+From the repository root, run this in PowerShell.
 
-| Case | Request | Manual seconds | Live agent seconds | Verification or caveat |
-| --- | --- | ---: | ---: | --- |
-| D01 | Exact charging slot | | | |
-| D02 | Clarify location, then book | | | |
-| D03 | Offer alternatives, then book | | | |
-| D04 | Unsupported vehicle | | | |
-| D05 | Reschedule a booking | | | |
-| D06 | Look up a booking | | | |
-| D07 | Escalate a hazard | | | |
-| D08 | Escalate a billing dispute | | | |
-| D09 | Reject an unauthorized request | | | |
-| D10 | Availability-only inquiry | | | |
-| **Total** | | | | |
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run manual_benchmark_app.py --server.address 127.0.0.1 --server.port 8511 --server.headless true --browser.gatherUsageStats false
+```
 
-Calculate `100 × (total manual seconds − total agent seconds) ÷ total manual seconds` after recording all ten comparable pairs. Note fixture differences, interface differences, provider waits and any failed cases when presenting the comparison.
+Open `http://127.0.0.1:8511`. In Git Bash, use `./.venv/Scripts/python.exe` in the command. Keep the tab and server open throughout the timed session. Completed cases are checkpointed in a local, Git-ignored `evaluation/results-manual-*.json` file. Refreshing or closing the tab during a case can interrupt the active session.
+
+1. Press **Start scenario** to reveal a customer message and start the timer.
+2. Read the request and use the operations tools to check support, search slots, look up reservations or perform an authorized action. Enter the requested time in 24-hour IST, such as `16:00`. The fixed time and demo PINs are in the sidebar.
+3. Choose the customer response and press **Send response**. A verified clarification or offer exposes the customer's next scripted message immediately. Use **Unable to complete** when needed so the elapsed time and failed result are recorded.
+4. Repeat for all ten cases. The same session then runs the live single-model comparison automatically using the existing `GEMINI_API_KEY`. Configure it privately through the environment, Streamlit secrets, or the project's ignored `.env` file. The manual phase makes no Gemini requests.
+
+## Timing and scoring
+
+Manual time runs from the customer message appearing to the response being submitted. It includes time spent reading, using the console and choosing an action. Agent time is the sum of processing time for the equivalent turns, including provider round trips and application throttling. Both sides receive scripted follow-ups only after a verified reply. Each case starts from a fresh database and fixture setup is outside the measured time.
+
+The comparison uses the existing verifier to score replies, authorization, tool results, and persisted state. The ledger preserves timings and evidence for unsuccessful attempts. If the provider blocks further requests, the console preserves completed cases and offers to resume the remaining cases. An attempt without a measured time prevents a complete savings calculation.
+
+The report shows each case's time and correctness, each side's score out of ten, and average and total processing times. The percentage is calculated as `100 × (manual total − agent total) ÷ manual total` over the ten timed pairs, including failed attempts. Read it alongside accuracy because a failed reply may be fast. These measurements describe an operator using this synthetic console and the live agent under the provider conditions at the time.
+
+At completion, the console saves the full ledger and updates the measured paragraph in the [assessment note](one_page_note.md).

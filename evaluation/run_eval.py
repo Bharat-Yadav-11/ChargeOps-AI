@@ -86,7 +86,7 @@ class TimedLimiter(RequestLimiter):
             self.seconds += perf_counter() - started
 
 
-def run_case(case: dict, now: datetime, model) -> dict:
+def run_case(case: dict, now: datetime, model, *, stop_on_failed_turn: bool = False) -> dict:
     db = connect()
     session_id = f"eval-{case['id']}"
     started = perf_counter()
@@ -115,6 +115,8 @@ def run_case(case: dict, now: datetime, model) -> dict:
             ):
                 return {"status": "error", "reason": reply.model_error, "turns": turns,
                         "seconds": perf_counter() - started}
+            if stop_on_failed_turn and not verdict["passed"]:
+                break
     except Exception as exc:
         return {"status": "error", "reason": type(exc).__name__, "turns": turns,
                 "seconds": perf_counter() - started}
