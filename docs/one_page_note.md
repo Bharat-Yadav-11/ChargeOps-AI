@@ -4,18 +4,18 @@
 
 ### What the agent handles
 
-A customer describes a charging request in ordinary language. Gemini 3.5 Flash-Lite chooses among six validated operations. The agent can check coverage and availability, reserve an exact slot, retrieve an owned booking, and move it to a requested time. SQLite persists reservations and prevents overlapping use of the same simulated unit. Confirmation details come from saved records.
+A customer can describe an EV charging request in their own words. ChargeOps checks coverage, vehicle support and live demo inventory, then autonomously books an exact slot, looks up a reservation, or reschedules it. Gemini interprets requests and calls validated Python tools. SQLite records the outcome and prevents conflicting reservations. Every booking confirmation comes from a saved record.
 
-The agent asks for missing details and waits for the customer to select an alternative when the requested slot is unavailable. It records simulated tickets for hazards, equipment faults, payment disputes and exceptions. A ticket stays inside the demo and does not notify an operator. All zones, units, records and operating rules are synthetic.
+The agent asks for missing information and gets explicit approval for an alternate slot. It records a simulated ticket for a current equipment fault, hazard, payment dispute or exceptional request. The customer can request review. A simulated operator verifies and closes the ticket through a separate control.
 
 ### How well it works and how I measured it
 
-Live Gemini 3.5 Flash-Lite passed **27 of 30 fresh held-out cases (90.0%)** and handled 7 of 8 eligible routine cases autonomously. The verifier checked tool activity and persisted records at a fixed clock. It recorded zero unsafe booking changes, duplicates, or hallucinated confirmations, and two unnecessary escalation tickets. Median case time was 15.0 seconds, including rate-limit waits. The original baseline was 23/30. After the fixes, its separate regression score was 29/30. Forty-three offline tests passed. Manual time savings remain unmeasured.
+On 30 new synthetic cases frozen before testing, Gemini 3.5 Flash-Lite passed **29/30 (96.7%)** with fallback disabled. The score includes one provider error. It completed all 9 eligible routine cases autonomously. Median case time was 9.79 seconds. The verifier examined tool activity and SQLite records and observed zero unsafe changes, duplicate bookings or ungrounded confirmations. The original baseline was 23/30. The latest replay of previously failed cases passed 10/11, and all 138 offline tests passed. Manual time savings remain unmeasured. [Evaluation details](phase3_evaluation.md) · [Manual timing worksheet](manual_benchmark.md)
 
 ### What I would delegate in my first six months
 
-I would start with first-pass issue triage, log analysis, regression test drafting and verification, routine reports, and documentation updates. I would give each agent a narrow task and observable checks, keeping human review for security decisions, high-risk changes and customer-impacting actions.
+I would start with first-pass issue triage, log analysis, regression test drafting and verification, routine reporting, and documentation updates. I would give each agent a narrow task and a way to verify its output. I would keep human review for security decisions, high-risk changes, and customer-impacting actions.
 
 ### Where I would spend the time
 
-I would use that time to investigate difficult failures, improve reliability and performance, make architecture decisions, and work with operations and customers to identify friction in the charging experience.
+I would use the time to investigate difficult failures, improve system reliability and performance, and make better architecture decisions. I would work with operations and customers to see where charging requests get stuck and which changes would have the biggest effect.

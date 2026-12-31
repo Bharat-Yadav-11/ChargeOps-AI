@@ -1,14 +1,14 @@
 # ChargeOps AI demo script
 
-**Recording status** — Pending a verified reviewer link and a smoke test on the published sandbox. The live local evaluation is complete.
+**Recording status** — Ready to record. Target duration is five minutes or less.
 
 | Time | Show and say |
 | --- | --- |
-| 0:00–0:30 | Introduce the operations problem. “A charging request comes in as a message. ChargeOps checks it, handles routine work and asks for help when needed. This is a synthetic sandbox.” |
-| 0:30–1:30 | Reset, select **Book a charge**, and open the verified booking and tool activity. Point to the new booking row, same ID in chat, and the confirmed slot. |
-| 1:30–2:30 | Select **Clarify a request**, then send “Demo PIN 122011.” Select **Offer alternatives**, show the current bookings before acceptance, then reply “I'll take option 1.” Show the accepted slot in the resulting record. |
-| 2:30–3:15 | Select **Escalate a fault**. Show the saved simulated ticket ID and state. Explain who would review similar faults in an operational workflow and that the demo sends no notification. |
-| 3:15–4:30 | Show Gemini 3.5 Flash-Lite's 27/30 fresh held-out score, the two extra escalation tickets, and the absence of duplicate bookings or hallucinated confirmations. Mention the original 23/30 baseline and 29/30 regression rerun. State that manual time savings are unmeasured. Briefly show rollback or duplicate protection from the test output. |
-| 4:30–5:00 | Describe delegating issue triage, regression testing and log analysis, and spending more time on reliability and difficult debugging. End on the reviewer URL and how to try the examples. |
+| 0:00–0:25 | Explain the problem. “A charging request starts as a message. ChargeOps checks whether it can be fulfilled, handles routine requests and brings in a reviewer for faults. This demo uses synthetic data.” |
+| 0:25–1:20 | Reset the sandbox and select **Book a charge**. Show the booking ID, the new row and the IST time. Expand **Tool activity** and point to the availability result and saved reservation. |
+| 1:20–2:25 | Select **Clarify a request** and supply “Demo PIN 122011.” Then select **Offer alternatives**. Show the options and the bookings table. Reply “Book option 1” and show the exact slot the agent wrote. |
+| 2:25–3:20 | Select **Escalate a fault**, show the urgent ticket, and ask to close it using its actual ID. Show `pending_review`. In **Simulated operator review**, confirm the review and close the ticket. Show `resolved` in the table. |
+| 3:20–4:20 | Show the evaluation report. “The original score was 23 out of 30. On 30 new cases, the single-model run passed 29. The remaining case stopped on a provider error. We observed zero unsafe changes, duplicate bookings or ungrounded confirmations. Median case time was 9.79 seconds. Manual time savings are still unmeasured.” Show the separate fallback test result. |
+| 4:20–5:00 | Explain what you would delegate next, such as issue triage and regression checks. End with the time you would spend on reliability and difficult debugging, then invite the reviewer to try a new charging request. |
 
-Prepare a fresh sandbox, confirm the demo examples against the live service, and keep credentials and setup screens out of the recording.
+Use a fresh sandbox and keep credentials out of the recording. If an example returns a different model outcome, show the tool result and the verified state. [Evaluation report](phase3_evaluation.md)
