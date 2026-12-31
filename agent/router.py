@@ -8,7 +8,8 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 from agent.provider import (
-    Call, DEFAULT_MODEL, FLASH_FALLBACK, GEMMA_FALLBACK, Gemini, Model, ModelError, ModelSession, ModelTurn,
+    Call, DEFAULT_MODEL, FLASH_FALLBACK, GEMMA_FALLBACK, PROCESS_LIMITER, Gemini, Model, ModelError, ModelSession,
+    ModelTurn, RequestLimiter,
 )
 from agent.tools import TOOLS
 
@@ -193,7 +194,8 @@ class RoutedTurn:
 
 
 def gemini_router(api_key: str, primary: str = DEFAULT_MODEL, fallbacks: str | None = None,
-                  cooldown_seconds: float = DEFAULT_COOLDOWN, *, gemma_verified: bool = False) -> ModelRouter:
+                  cooldown_seconds: float = DEFAULT_COOLDOWN, *, gemma_verified: bool = False,
+                  limiter: RequestLimiter = PROCESS_LIMITER) -> ModelRouter:
     allowed = (*DEFAULT_MODELS, GEMMA_FALLBACK) if gemma_verified else DEFAULT_MODELS
     if fallbacks is not None and not isinstance(fallbacks, str):
         raise ValueError("LLM_FALLBACK_MODELS must be a comma-separated string.")
@@ -208,6 +210,6 @@ def gemini_router(api_key: str, primary: str = DEFAULT_MODEL, fallbacks: str | N
         raise ValueError("Verify Gemma tool calling before enabling it for this project.")
     if any(name not in allowed for name in names):
         raise ValueError("A configured model is outside the verified free-tier routing list.")
-    first = Gemini(api_key, primary)
-    models = (first, *(Gemini(api_key, name, client=first.client) for name in fallback_ids))
+    first = Gemini(api_key, primary, limiter)
+    models = (first, *(Gemini(api_key, name, limiter, client=first.client) for name in fallback_ids))
     return ModelRouter(models, cooldown_seconds)

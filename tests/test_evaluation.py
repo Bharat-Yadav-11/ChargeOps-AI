@@ -1,9 +1,11 @@
 from datetime import datetime
 
+import pytest
+
 from agent.provider import Call, ModelTurn
 from database.db import connect
 from database.seed import seed
-from evaluation.run_eval import load_dataset, run_case, summarize
+from evaluation.run_eval import load_dataset, main, run_case, select_cases, summarize
 from evaluation.verifier import snapshot, verify_turn
 from tests.test_orchestrator import CREATE, SEARCH, ScriptedModel
 
@@ -30,6 +32,45 @@ def test_fresh_dataset_is_separate_and_uses_a_different_seed_date():
     prior_messages = {turn["message"] for data in (dev, original) for case in data["cases"] for turn in case["turns"]}
     assert not (prior_ids & {case["id"] for case in fresh["cases"]})
     assert not (prior_messages & {turn["message"] for case in fresh["cases"] for turn in case["turns"]})
+
+
+def test_phase3_holdout_uses_unseen_customer_messages_and_clock():
+    data, digest = load_dataset("phase3-held-out")
+    prior = [load_dataset(name) for name in ("dev", "held-out", "fresh-held-out")]
+    assert all(data["clock"] != earlier["clock"] and digest != earlier_digest for earlier, earlier_digest in prior)
+    prior_ids = {case["id"] for earlier, _ in prior for case in earlier["cases"]}
+    prior_messages = {turn["message"] for earlier, _ in prior for case in earlier["cases"] for turn in case["turns"]}
+    assert not (prior_ids & {case["id"] for case in data["cases"]})
+    assert not (prior_messages & {turn["message"] for case in data["cases"] for turn in case["turns"]})
+
+
+def test_regression_subset_preserves_scenario_order_and_requires_known_ids():
+    cases = load_dataset("held-out")[0]["cases"]
+    assert [case["id"] for case in select_cases(cases, ["H16", "H09"])] == ["H09", "H16"]
+    with pytest.raises(ValueError, match="F02"):
+        select_cases(cases, ["H09", "F02"])
+
+
+def test_live_run_refuses_to_overwrite_an_existing_report(tmp_path, capsys):
+    report = tmp_path / "results-baseline.json"
+    report.write_text("original report", encoding="utf-8")
+    with pytest.raises(SystemExit) as error:
+        main(["--dataset", "held-out", "--live", "--output", str(report)])
+    assert error.value.code == 2
+    assert "already exists" in capsys.readouterr().err
+    assert report.read_text(encoding="utf-8") == "original report"
+
+
+def test_summary_separates_limiter_time_and_excludes_skips_from_latency():
+    cases = [
+        {"status": "passed", "autonomous_eligible": True, "category": "booking", "seconds": 12, "limiter_seconds": 6},
+        {"status": "error", "autonomous_eligible": True, "category": "booking", "seconds": 6, "limiter_seconds": 0},
+        {"status": "skipped", "autonomous_eligible": True, "category": "booking"},
+    ]
+    summary = summarize(cases)
+    assert summary["case_seconds_total"] == 18 and summary["limiter_seconds_total"] == 6
+    assert summary["median_case_seconds"] == 9 and summary["median_case_seconds_without_limiter"] == 6
+    assert summary["attempted_cases"] == 2 and summary["end_to_end_success_rate"] == 0.5
 
 
 def test_fixture_verifier_scores_persisted_effect_and_rejects_hallucination():
