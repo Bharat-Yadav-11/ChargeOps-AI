@@ -23,7 +23,12 @@ CANCEL_BOOKING = re.compile(
 STOP = re.compile(r"\b(?:cancel|never mind|nevermind|forget it|hold off|stop|instead of booking)\b", re.I)
 ACCEPT = re.compile(r"\b(?:yes|accept|confirm|book|take(?!\s+(?:a\s+)?look\b)|choose|pick|go ahead|works|fine|please use|let's do|i'll do)\b", re.I)
 OPTION = re.compile(r"\b(?:option\s*#?\s*(\d+)|(first|second|third)(?:\s+(?:option|slot|one))?)\b", re.I)
-OPTION_REPLY = re.compile(r"\s*(?:option\s*#?\s*)?([1-3])(?:\s+please)?[.!]?\s*", re.I)
+OPTION_REPLY = re.compile(
+    r"\s*(?:please\s+|yes,?\s+)?"
+    r"(?:(?:(?:i(?:'ll| will)?\s+)?(?:select|choose|pick|book|take|accept|confirm|use)\s+(?:the\s+)?)?option\s*#?\s*)?"
+    r"([0-9])(?:,?\s+please)?[.!]?\s*",
+    re.I,
+)
 PIN = re.compile(r"\b[1-9][0-9]{5}\b")
 ENERGY = re.compile(r"(?<![\w.+-])(\d+(?:\.\d+)?)\s*(?:kwh|kilowatt[ -]?hours?)\b", re.I)
 BOOKING_ID = re.compile(r"\bCO-(?:DEMO-[0-9]{3}|SEED-[0-9]{3}|[A-F0-9]{12})\b", re.I)

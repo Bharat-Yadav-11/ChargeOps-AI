@@ -12,7 +12,7 @@ from agent.provider import Call, Model, ModelError
 from agent.router import RoutingEvent
 from agent.schemas import Availability, IncidentGrant, Outcome, ReservationGrant, TicketResolutionGrant, ToolContext, ToolResult
 from agent.state import (
-    ACCEPT, BOOK, CANCEL_BOOKING, READ_ONLY, REPEAT_BOOK, RESCHEDULE, STOP, Conversation, Facts, Offer,
+    ACCEPT, BOOK, CANCEL_BOOKING, OPTION_REPLY, READ_ONLY, REPEAT_BOOK, RESCHEDULE, STOP, Conversation, Facts, Offer,
 )
 from agent.ticket_intent import TicketRequest, ticket_request
 from agent.tools import TOOLS, BookingTools
@@ -376,10 +376,18 @@ class Agent:
         incident_reason = next((reason for reason in INCIDENT_PRIORITY if incident and reason in incident.reasons), None)
         emergency = incident_reason == "emergency"
         ticket = ticket_request(user, conversation.recent_ticket_id is not None, conversation.pending_ticket_action)
+        numbered_choice = OPTION_REPLY.fullmatch(user) if conversation.offer or "option" in user.casefold() else None
         if ticket or incident_reason:
             # Handle incident and ticket turns without carrying booking authorization into them.
             facts, action, offer, accepted = latest, None, None, None
             customer_messages = (user,)
+        elif numbered_choice:
+            facts, offer = conversation.facts, conversation.offer
+            action = offer.action if offer else conversation.action
+            choices = offer.result["slots"] if offer else ()
+            number = int(numbered_choice[1])
+            accepted = choices[number - 1] if 1 <= number <= len(choices) else None
+            customer_messages = conversation.pending_messages
         else:
             action = conversation.action
             if cancellation or STOP.search(user) or (READ_ONLY.search(user) and not rebook_request(user)):
@@ -470,6 +478,35 @@ class Agent:
                     error = error or "storage_error"
             return finish(Outcome.ERROR, "The demo could not verify or save this request. Please try again later.",
                           error=error or "unverified_incident")
+
+        if numbered_choice and not incident_reason:
+            if not offer:
+                guidance = "Ask me to check charging availability to get new options."
+                if action == "book" and not facts.pins:
+                    guidance = "Please tell me the demo PIN or parking zone first."
+                return finish(Outcome.NEEDS_CLARIFICATION, "There is no slot offer to select yet. " + guidance)
+            if not accepted:
+                return finish(Outcome.NEEDS_CLARIFICATION, "Reply with one of the displayed option numbers.", pending=offer)
+            if action == "reschedule":
+                result = self._execute(Call("reschedule_booking", {
+                    "booking_id": offer.booking_id, "new_slot_id": accepted["slot_id"],
+                }), turn)
+            else:
+                source = offer.result
+                result = self._execute(Call("create_booking", {
+                    "slot_id": accepted["slot_id"], "location": source["pincode"],
+                    "vehicle_model": source["vehicle_model"], "energy_kwh": source["energy_kwh"],
+                }), turn)
+            if result.status in BOOKING_WRITE_OUTCOMES:
+                return finish(BOOKING_WRITE_OUTCOMES[result.status], _write_text(result), result.data)
+            if result.status == "same_time":
+                return finish(Outcome.BOOKING_FOUND, "This booking already starts at the requested time. " +
+                              _write_text(ToolResult("booking_found", result.data)), result.data)
+            if result.status in {"slot_conflict", "past_time", "invalid_slot"}:
+                return finish(Outcome.NEEDS_CLARIFICATION, "That option is no longer available. Ask me for new charging times.")
+            if result.status == "storage_error":
+                return operational_failure("storage_error")
+            return finish(Outcome.UNSUPPORTED_REQUEST, result.error or "The selected slot could not be verified.")
 
         if REPEAT_BOOK.search(user) and not (incident_reason or cancellation or STOP.search(user) or READ_ONLY.search(user)) and not offer:
             receipt = conversation.recent_booking
@@ -619,14 +656,15 @@ class Agent:
                      "The requested time is unavailable.")
             if not choices:
                 return finish(Outcome.ALTERNATIVES_OFFERED, label + " Try a different date or time.", data, error=error)
-            lines = "\n".join(f"{i}. {_formatted_time(slot['starts_at'])} · {data['energy_kwh']:g} kWh"
-                              for i, slot in enumerate(choices, 1))
             prior_action = action or (offer.action if offer else None)
             pending = None
             if available.status != "exact" and prior_action:
                 pending = Offer(data, prior_action, lookup_record.get("booking_id"))
-                label += " Choose an option to continue."
-            return finish(Outcome.ALTERNATIVES_OFFERED, f"{label}\n\n{lines}", data, pending, error=error)
+                label += " Reply with the option number you want, such as Option 1."
+            lines = [f"{_formatted_time(slot['starts_at'])} · {data['energy_kwh']:g} kWh" for slot in choices]
+            if pending:
+                lines = [f"Option {i} · {line}" for i, line in enumerate(lines, 1)]
+            return finish(Outcome.ALTERNATIVES_OFFERED, "\n\n".join([label, *lines]), data, pending, error=error)
         if offer and action is None and not STOP.search(user) and not READ_ONLY.search(user):
             return finish(Outcome.NEEDS_CLARIFICATION, "Which option would you like me to book? Reply with its option number.",
                           pending=offer)

@@ -88,7 +88,7 @@ def test_selected_alternative_is_the_grounded_time_for_a_followup_search(sandbox
     first = agent.run(state, "Book a 20 kWh charge for my Nexon EV in Demo Sector 57 tomorrow at 5 PM.")
     assert first.outcome == Outcome.ALTERNATIVES_OFFERED
     assert first.data["slots"][0]["slot_id"] == create["slot_id"]
-    reply = agent.run(state, "Please choose option 1.")
+    reply = agent.run(state, "Please choose option 1 for my Nexon EV.")
     assert reply.outcome == Outcome.BOOKED
     assert reply.activity[0].arguments["preferred_time"] == "16:00"
     assert reply.activity[-1].authorization == "accepted_alternative"

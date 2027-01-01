@@ -134,7 +134,7 @@ with st.sidebar:
     st.header("Try a request")
     if provider is not None:
         st.caption("Model priority · " + " → ".join(model.name for model in provider.models))
-    st.caption("Pick an example or type your own. For the clarification example, follow up with PIN 122011. For alternatives, select a numbered option.")
+    st.caption("For Clarify a request, reply 122011 in chat. For Offer alternatives, reply with the displayed option number, such as Option 2.")
     selected = None
     for label, message in EXAMPLES.items():
         if st.button(label, width="stretch", disabled=not ready):

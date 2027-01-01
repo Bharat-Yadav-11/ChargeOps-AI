@@ -44,8 +44,7 @@ def test_h13_verified_alternatives_survive_bad_format(sandbox):
 def test_h14_bad_format_keeps_options_until_specific_acceptance(sandbox):
     search = SEARCH | {"preferred_time": "17:00"}
     create = CREATE | {"slot_id": "U01-20261231-1900"}
-    agent, state = start(sandbox, calls(("find_available_slots", search)), UNREADABLE,
-                         calls(("create_booking", create)))
+    agent, state = start(sandbox, calls(("find_available_slots", search)), UNREADABLE)
     first = agent.run(state, "Please schedule my Nexon EV for 20 kWh tomorrow at 5 PM at 122011.")
     assert first.outcome == Outcome.ALTERNATIVES_OFFERED
     ambiguous = agent.run(state, "Yes, sounds good.")
@@ -54,9 +53,75 @@ def test_h14_bad_format_keeps_options_until_specific_acceptance(sandbox):
     assert len(agent.tools.session_records(SESSION)[0]) == 1
     booked = agent.run(state, "Book option 2 please.")
     assert booked.outcome == Outcome.BOOKED
+    assert booked.model_requests == 0
     assert booked.data["slot_id"] == first.data["slots"][1]["slot_id"] == create["slot_id"]
     assert booked.activity[-1].authorization == "accepted_alternative"
     assert agent.tools.session_records(SESSION)[1] == []
+
+
+@pytest.mark.parametrize("selection", ["Select the option 2", "option 2", "Book option 2", "2"])
+def test_numbered_selection_books_the_displayed_nexon_offer_after_an_unfinished_comet_request(sandbox, selection):
+    tools, state = sandbox
+    search = SEARCH | {"preferred_time": "18:00"}
+    agent, _ = start(sandbox, decision("NEEDS_CLARIFICATION", "pincode"),
+                     calls(("find_available_slots", SEARCH), ("create_booking", CREATE)),
+                     decision("NEEDS_CLARIFICATION", "pincode"),
+                     calls(("find_available_slots", search)), decision("ALTERNATIVES_OFFERED"),
+                     decision("NEEDS_CLARIFICATION", "alternative"))
+
+    assert agent.run(state, "I need 20 kWh of charging for my Nexon EV tomorrow at noon.").outcome == Outcome.NEEDS_CLARIFICATION
+    noon = agent.run(state, "My pin is 122011")
+    assert noon.outcome == Outcome.BOOKED
+    clarification = agent.run(state, "Book 20 kWh for my MG Comet EV tomorrow at 4 PM.")
+    assert clarification.outcome == Outcome.NEEDS_CLARIFICATION and "PIN" in clarification.text
+    before = tools.session_records(SESSION)[0]
+    offer = agent.run(state, "Please book 20 kWh for my Nexon EV tomorrow at 6 PM at demo PIN 122011.")
+    assert offer.outcome == Outcome.ALTERNATIVES_OFFERED and "Option 2" in offer.text
+    assert offer.data["vehicle_model"] == "Tata Nexon EV" and tools.session_records(SESSION)[0] == before
+
+    booked = agent.run(state, selection)
+    assert booked.outcome == Outcome.BOOKED and booked.model_requests == 0
+    assert booked.data["vehicle_model"] == "Tata Nexon EV"
+    assert booked.data["slot_id"] == offer.data["slots"][1]["slot_id"]
+    assert booked.data["starts_at"] == "2026-12-31T16:00:00+05:30"
+    assert booked.activity[0].authorization == "accepted_alternative"
+    assert state.offer is None
+    after = tools.session_records(SESSION)[0]
+    assert len(after) == len(before) + 1 and noon.data in after
+
+    repeat = agent.run(state, "Option 2")
+    assert repeat.outcome == Outcome.NEEDS_CLARIFICATION and not repeat.activity and repeat.model_requests == 0
+    assert tools.session_records(SESSION)[0] == after
+
+
+def test_clarification_example_accepts_the_missing_pin_without_an_option(sandbox):
+    search = SEARCH | {"vehicle_model": "MG Comet EV", "preferred_time": "16:00"}
+    create = CREATE | {"vehicle_model": "MG Comet EV", "slot_id": "U01-20261231-1600"}
+    agent, state = start(sandbox, decision("NEEDS_CLARIFICATION", "pincode"),
+                         calls(("find_available_slots", search), ("create_booking", create)))
+    first = agent.run(state, "Book 20 kWh for my MG Comet EV tomorrow at 4 PM.")
+    assert first.outcome == Outcome.NEEDS_CLARIFICATION and state.offer is None
+    premature = agent.run(state, "Option 2")
+    assert premature.outcome == Outcome.NEEDS_CLARIFICATION and "PIN" in premature.text and not premature.activity
+    booked = agent.run(state, "122011")
+    assert booked.outcome == Outcome.BOOKED and booked.data["vehicle_model"] == "MG Comet EV"
+    assert booked.data["starts_at"] == "2026-12-31T16:00:00+05:30"
+
+
+def test_invalid_or_stale_option_never_books_a_different_slot(sandbox):
+    tools, state = sandbox
+    agent, _ = start(sandbox, calls(("find_available_slots", SEARCH | {"preferred_time": "18:00"})),
+                     decision("ALTERNATIVES_OFFERED"))
+    offer = agent.run(state, "Book 20 kWh for my Nexon EV tomorrow at 6 PM at PIN 122011.")
+    before = tools.session_records(SESSION)
+    invalid = agent.run(state, "Option 4")
+    assert invalid.outcome == Outcome.NEEDS_CLARIFICATION and state.offer and not invalid.activity
+
+    tools.db.execute("UPDATE availability_slots SET available = 0 WHERE id = ?", (offer.data["slots"][1]["slot_id"],))
+    stale = agent.run(state, "Option 2")
+    assert stale.outcome == Outcome.NEEDS_CLARIFICATION and "no longer available" in stale.text
+    assert [entry.result.status for entry in stale.activity] == ["slot_conflict"]
+    assert state.offer is None and tools.session_records(SESSION) == before
 
 
 @pytest.mark.parametrize("bad_result", [UNREADABLE, ModelError("empty_response")])
@@ -75,14 +140,14 @@ def test_h23_reschedule_offer_preserves_ownership_and_slot(sandbox):
     lookup = {"booking_id": "CO-DEMO-001"}
     search = SEARCH | {"vehicle_model": "Tata Nexon EV", "preferred_time": "18:00"}
     move = lookup | {"new_slot_id": "U01-20261231-1900"}
-    agent, state = start(sandbox, calls(("get_booking", lookup), ("find_available_slots", search)), UNREADABLE,
-                         calls(("reschedule_booking", move)))
+    agent, state = start(sandbox, calls(("get_booking", lookup), ("find_available_slots", search)), UNREADABLE)
     first = agent.run(state, "Please move booking CO-DEMO-001 to tomorrow at 6 PM.")
     assert first.outcome == Outcome.ALTERNATIVES_OFFERED
     assert state.offer.booking_id == lookup["booking_id"]
     assert agent.tools.session_records(SESSION)[0][0]["slot_id"] != move["new_slot_id"]
-    moved = agent.run(state, "Please use option 1.")
+    moved = agent.run(state, "Book option 1.")
     assert moved.outcome == Outcome.RESCHEDULED
+    assert moved.model_requests == 0
     assert moved.data["booking_id"] == lookup["booking_id"]
     assert moved.data["slot_id"] == move["new_slot_id"]
     assert moved.activity[-1].authorization == "accepted_alternative"

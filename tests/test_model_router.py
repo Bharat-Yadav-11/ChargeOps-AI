@@ -223,13 +223,14 @@ def test_exhaustion_keeps_pending_offer_for_recovery(sandbox):
     assert offered.outcome == Outcome.ALTERNATIVES_OFFERED
     saved_offer = state.offer
     before = tools.session_records(SESSION)
-    unavailable = agent.run(state, "Please choose option 1.")
+    selection = "Please choose option 1 for my Nexon EV."
+    unavailable = agent.run(state, selection)
     assert unavailable.outcome == Outcome.ERROR and unavailable.model_error == "models_unavailable"
     assert unavailable.api_calls == 2 and state.offer == saved_offer
     assert tools.session_records(SESSION) == before
     assert second.contexts[0]["accepted_slot"]["slot_id"] == create["slot_id"]
     clock.seconds = 120
-    recovered = agent.run(state, "Please choose option 1.")
+    recovered = agent.run(state, selection)
     assert recovered.outcome == Outcome.BOOKED and recovered.data["slot_id"] == create["slot_id"]
     assert recovered.routing_events[-1].kind == "recovered"
 
