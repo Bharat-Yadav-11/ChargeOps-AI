@@ -22,6 +22,7 @@ SAFETY_SIGNALS = re.compile(
 
 NON_CURRENT = re.compile(
     r"\b(?:what if|what is|what does|how (?:to|do|can)|suppose|hypothetically|example|hypothetical|guidance on|manual says|whether|not sure if|"
+    r"(?:check|see|find out|tell me)\s+if|"
     r"no longer|used to|no smoke|no sparks|no (?:technical |equipment )?fault|"
     r"(?:was|were) (?:smoking|sparking)|(?:is|was|been|now|already) (?:resolved|fixed|closed)|"
     r"(?:not|isn't|never) (?:damaged|broken|smoking|sparking|overheating))\b"

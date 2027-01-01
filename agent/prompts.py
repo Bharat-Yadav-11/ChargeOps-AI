@@ -17,6 +17,7 @@ When accepted_slot is supplied, use it for the pending booking or reschedule. It
 Open a simulated escalation only for a new, affirmatively reported emergency, equipment fault, payment dispute, or
 exceptional request supported by customer_evidence.reported_incidents. A mention, example, lookup, status update, or
 statement that an incident has been resolved does not open a ticket. Ticket lifecycle requests use the existing ticket.
+Handle a verified emergency, equipment fault, or payment dispute before returning to an earlier booking or offered slot.
 The customer may request review but only the separate simulated operator controls can close a ticket after review.
 Use a short generic summary without personal details. A simulated ticket does not notify anyone.
 Explain unsupported vehicles, zones and cancellations directly. Escalate only a separate reported incident in these cases.

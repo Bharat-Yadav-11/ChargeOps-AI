@@ -25,7 +25,9 @@ MAX_SESSION_TURNS = 24
 MAX_SESSION_REQUESTS = 100
 MAX_TURN_TOKENS = 28_000
 MAX_MESSAGE = 800
-WRITE_OUTCOMES = {"booked": Outcome.BOOKED, "rescheduled": Outcome.RESCHEDULED, "escalated": Outcome.ESCALATED}
+BOOKING_WRITE_OUTCOMES = {"booked": Outcome.BOOKED, "rescheduled": Outcome.RESCHEDULED}
+INCIDENT_PRIORITY = ("emergency", "technical_fault", "payment_dispute")
+TICKET_TOOL_RESULTS = {"escalated", "escalation_exists", "ticket_ambiguous"}
 QUESTIONS = {
     "intent": "whether you want to book, check availability, or change a booking",
     "pincode": "the demo PIN or parking zone",
@@ -244,7 +246,8 @@ class Agent:
         started = monotonic()
         grant, authorization = turn.grant() if call.name in {"create_booking", "reschedule_booking"} else (None, None)
         context = replace(turn.context, grant=grant,
-                          writes_allowed=not (turn.emergency or turn.cancellation or turn.ticket_id is not None))
+                          writes_allowed=not (turn.emergency or turn.incident_reasons or turn.cancellation
+                                              or turn.ticket_id is not None))
         if recovery and not turn.emergency:
             context = replace(context, incident=IncidentGrant(frozenset({"service_error"})))
         arguments = call.arguments
@@ -369,26 +372,32 @@ class Agent:
         now = self.clock().astimezone(INDIA).replace(microsecond=0)
         latest = Facts.extract(user, now)
         cancellation = bool(CANCEL_BOOKING.search(user))
-        action = conversation.action
-        if cancellation or STOP.search(user) or (READ_ONLY.search(user) and not rebook_request(user)):
-            action = None
-        elif RESCHEDULE.search(user) and (latest.bookings or conversation.facts.bookings or not BOOK.search(user)):
-            action = "reschedule"
-        elif BOOK.search(user):
-            action = "book"
-        new_request = action != conversation.action and (BOOK.search(user) or RESCHEDULE.search(user) or READ_ONLY.search(user))
-        facts = latest if new_request else conversation.facts.refine(latest)
-        offer = conversation.offer if not (new_request or cancellation or STOP.search(user)) else None
-        accepted = offer.selected(user, latest) if offer else None
-        if accepted:
-            action = offer.action or ("book" if BOOK.search(user) else None)
-        elif offer and not (latest.dates and len(latest.times) == 1 and BOOK.search(user)):
-            # A pending alternative cannot be implicitly accepted by another model tool proposal.
-            action = None
         incident = reported_incident(user)
-        emergency = bool(incident and "emergency" in incident.reasons)
+        incident_reason = next((reason for reason in INCIDENT_PRIORITY if incident and reason in incident.reasons), None)
+        emergency = incident_reason == "emergency"
         ticket = ticket_request(user, conversation.recent_ticket_id is not None, conversation.pending_ticket_action)
-        customer_messages = (user,) if new_request else (*conversation.pending_messages, user)
+        if ticket or incident_reason:
+            # Handle incident and ticket turns without carrying booking authorization into them.
+            facts, action, offer, accepted = latest, None, None, None
+            customer_messages = (user,)
+        else:
+            action = conversation.action
+            if cancellation or STOP.search(user) or (READ_ONLY.search(user) and not rebook_request(user)):
+                action = None
+            elif RESCHEDULE.search(user) and (latest.bookings or conversation.facts.bookings or not BOOK.search(user)):
+                action = "reschedule"
+            elif BOOK.search(user):
+                action = "book"
+            new_request = action != conversation.action and (BOOK.search(user) or RESCHEDULE.search(user) or READ_ONLY.search(user))
+            facts = latest if new_request else conversation.facts.refine(latest)
+            offer = conversation.offer if not (new_request or cancellation or STOP.search(user)) else None
+            accepted = offer.selected(user, latest) if offer else None
+            if accepted:
+                action = offer.action or ("book" if BOOK.search(user) else None)
+            elif offer and not (latest.dates and len(latest.times) == 1 and BOOK.search(user)):
+                # A pending alternative cannot be implicitly accepted by another model tool proposal.
+                action = None
+            customer_messages = (user,) if new_request else (*conversation.pending_messages, user)
         turn = Turn(ToolContext(conversation.session_id, request_id, now, incident=incident if ticket is None else None),
                     facts, action, offer, accepted, emergency, customer_messages, cancellation=cancellation)
         session = None
@@ -397,7 +406,7 @@ class Agent:
                    error: str | None = None, preserve_pending: bool = False) -> Reply:
             conversation.api_calls += turn.api_calls
             pending_action = pending.action if pending and pending.action else action
-            if ticket:
+            if ticket or incident_reason:
                 conversation.finish(user, text, outcome, conversation.facts, conversation.action, conversation.offer,
                                     conversation.pending_messages, preserve_pending=True)
             else:
@@ -432,22 +441,37 @@ class Agent:
         if cancellation and not (emergency or turn.incident_reasons):
             return finish(Outcome.UNSUPPORTED_REQUEST, CANCELLATION_REPLY)
 
+        def finish_escalation(result: ToolResult, error: str | None = None) -> Reply:
+            if result.status == "ticket_ambiguous":
+                conversation.pending_ticket_action = "lookup"
+                return finish(Outcome.NEEDS_CLARIFICATION, _ticket_choices(result.data["tickets"]), error=error)
+            if result.status == "escalation_exists":
+                text = _ticket_text(result.data)
+                if emergency:
+                    text += " If there is immediate danger, contact local emergency services directly."
+                return finish(Outcome.TICKET_FOUND, text, result.data, error=error)
+            notice = _write_text(result)
+            if result.data["reason"] == "service_error":
+                if error in QUOTA_ERRORS:
+                    notice = "The demo has reached a Gemini usage limit. Try again later. " + notice
+                elif error == "provider_configuration":
+                    notice = "The demo server could not access its configured Gemini model. " + notice
+            return finish(Outcome.ESCALATED, notice, result.data, error=error)
+
         def operational_failure(error: str | None) -> Reply:
             if len(turn.activity) < MAX_TOOLS and not turn.latest("escalate_to_human", "storage_error"):
                 fallback = self._execute(Call("escalate_to_human", {
-                    "reason": "service_error", "priority": "normal", "request_summary": "Agent could not complete the request",
-                }), turn, recovery=True)
-                if fallback.status == "escalated":
-                    notice = _write_text(fallback)
-                    if error in QUOTA_ERRORS:
-                        notice = "The demo has reached a Gemini usage limit. Try again later. " + notice
-                    elif error == "provider_configuration":
-                        notice = "The demo server could not access its configured Gemini model. " + notice
-                    return finish(Outcome.ESCALATED, notice, fallback.data, error=error)
+                    "reason": incident_reason or "service_error", "priority": "normal",
+                    "request_summary": "Reported demo incident" if incident_reason else "Agent could not complete the request",
+                }), turn, recovery=incident_reason is None)
+                if fallback.status in TICKET_TOOL_RESULTS:
+                    return finish_escalation(fallback, error)
+                if fallback.status == "storage_error":
+                    error = error or "storage_error"
             return finish(Outcome.ERROR, "The demo could not verify or save this request. Please try again later.",
-                          error=error or "unverified_emergency")
+                          error=error or "unverified_incident")
 
-        if REPEAT_BOOK.search(user) and not (emergency or cancellation or STOP.search(user) or READ_ONLY.search(user)) and not offer:
+        if REPEAT_BOOK.search(user) and not (incident_reason or cancellation or STOP.search(user) or READ_ONLY.search(user)) and not offer:
             receipt = conversation.recent_booking
             recorded_facts = Facts.from_booking(receipt) if receipt else Facts()
             if not receipt or recorded_facts.refine(latest) != recorded_facts:
@@ -504,6 +528,7 @@ class Agent:
         retries = 0
         decision = None
         live = getattr(self.model, "live", False)
+        model_tool_budget = MAX_TOOLS - (1 if incident_reason else 0)
         while (turn.requests < MAX_MODEL_REQUESTS and monotonic() < deadline
                and conversation.api_calls + turn.api_calls < MAX_SESSION_REQUESTS):
             turn.requests += 1
@@ -541,22 +566,16 @@ class Agent:
                 except ValidationError:
                     error = "invalid_model_result"
                 break
-            if len(generated.calls) > MAX_TOOLS - len(turn.activity):
+            if len(generated.calls) > model_tool_budget - len(turn.activity):
                 error = "tool_budget"
                 break
             responses = []
             for call in generated.calls:
                 result = self._execute(call, turn)
-                if result.status in WRITE_OUTCOMES:
-                    return finish(WRITE_OUTCOMES[result.status], _write_text(result), result.data)
-                if result.status == "escalation_exists":
-                    text = _ticket_text(result.data)
-                    if emergency:
-                        text += " If there is immediate danger, contact local emergency services directly."
-                    return finish(Outcome.TICKET_FOUND, text, result.data)
-                if result.status == "ticket_ambiguous":
-                    conversation.pending_ticket_action = "lookup"
-                    return finish(Outcome.NEEDS_CLARIFICATION, _ticket_choices(result.data["tickets"]))
+                if result.status in TICKET_TOOL_RESULTS:
+                    return finish_escalation(result)
+                if result.status in BOOKING_WRITE_OUTCOMES:
+                    return finish(BOOKING_WRITE_OUTCOMES[result.status], _write_text(result), result.data)
                 if result.status == "same_time":
                     return finish(Outcome.BOOKING_FOUND, "This booking already starts at the requested time. " +
                                   _write_text(ToolResult("booking_found", result.data)), result.data)
@@ -573,7 +592,7 @@ class Agent:
         if policy and not (emergency or turn.incident_reasons):
             return finish(Outcome.UNSUPPORTED_REQUEST, policy.error or "This request is outside the demo policy.", error=error)
         storage_error = any(item.result.status == "storage_error" for item in turn.activity)
-        if emergency or storage_error or (error and error not in FORMAT_ERRORS | UNAVAILABLE_MODEL_ERRORS):
+        if incident_reason or storage_error or (error and error not in FORMAT_ERRORS | UNAVAILABLE_MODEL_ERRORS):
             return operational_failure(error or ("storage_error" if storage_error else None))
 
         final_outcome = decision.outcome if decision else None

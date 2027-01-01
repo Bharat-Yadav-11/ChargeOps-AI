@@ -21,8 +21,9 @@ CANCEL_BOOKING = re.compile(
     re.IGNORECASE,
 )
 STOP = re.compile(r"\b(?:cancel|never mind|nevermind|forget it|hold off|stop|instead of booking)\b", re.I)
-ACCEPT = re.compile(r"\b(?:yes|accept|confirm|book|take|choose|pick|go ahead|works|fine|please use|let's do|i'll do)\b", re.I)
-OPTION = re.compile(r"\b(?:option\s*#?\s*([1-3])|(first|second|third)(?:\s+(?:option|slot|one))?)\b", re.I)
+ACCEPT = re.compile(r"\b(?:yes|accept|confirm|book|take(?!\s+(?:a\s+)?look\b)|choose|pick|go ahead|works|fine|please use|let's do|i'll do)\b", re.I)
+OPTION = re.compile(r"\b(?:option\s*#?\s*(\d+)|(first|second|third)(?:\s+(?:option|slot|one))?)\b", re.I)
+OPTION_REPLY = re.compile(r"\s*(?:option\s*#?\s*)?([1-3])(?:\s+please)?[.!]?\s*", re.I)
 PIN = re.compile(r"\b[1-9][0-9]{5}\b")
 ENERGY = re.compile(r"(?<![\w.+-])(\d+(?:\.\d+)?)\s*(?:kwh|kilowatt[ -]?hours?)\b", re.I)
 BOOKING_ID = re.compile(r"\bCO-(?:DEMO-[0-9]{3}|SEED-[0-9]{3}|[A-F0-9]{12})\b", re.I)
@@ -157,7 +158,8 @@ class Offer:
     booking_id: str | None
 
     def selected(self, message: str, latest: Facts) -> dict | None:
-        if not ACCEPT.search(message) or STOP.search(message) or READ_ONLY.search(message):
+        numbered_reply = OPTION_REPLY.fullmatch(message)
+        if not (numbered_reply or ACCEPT.search(message)) or STOP.search(message) or READ_ONLY.search(message):
             return None
         if latest.pins and latest.pins != {self.result["pincode"]}:
             return None
@@ -168,8 +170,9 @@ class Offer:
         if latest.bookings and latest.bookings != {self.booking_id}:
             return None
         choices = self.result["slots"]
-        indices = {int(number) if number else ("first", "second", "third").index(word.lower()) + 1
-                   for number, word in OPTION.findall(message)}
+        indices = ({int(numbered_reply[1])} if numbered_reply else
+                   {int(number) if number else ("first", "second", "third").index(word.lower()) + 1
+                    for number, word in OPTION.findall(message)})
         selected = []
         for index, item in enumerate(choices, 1):
             start = datetime.fromisoformat(item["starts_at"])

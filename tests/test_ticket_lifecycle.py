@@ -3,6 +3,7 @@ from datetime import timedelta
 
 import pytest
 
+from agent.provider import ModelError, ModelTurn
 from agent.schemas import IncidentGrant, Outcome, TicketResolutionGrant, ToolContext
 from agent.state import Conversation
 from database.db import connect, initialize
@@ -70,6 +71,87 @@ def test_repeated_operator_report_then_customer_closure_wording(sandbox):
     closed = tools.execute("resolve_escalation_ticket", {"ticket_id": ticket_id},
                            context(action="operator_close", ticket_id=ticket_id))
     assert closed.data["status"] == "resolved"
+
+
+@pytest.mark.parametrize("selection", ["Option 3", "3"])
+def test_incident_interrupts_an_offer_and_leaves_its_numbered_choices_available(sandbox, selection):
+    tools, state = sandbox
+    search = SEARCH | {"preferred_time": "18:00"}
+    agent, _ = start(sandbox, calls(("find_available_slots", search)), decision("ALTERNATIVES_OFFERED"),
+                     decision("NEEDS_CLARIFICATION", "alternative"), calls(("create_booking", CREATE)))
+    before = tools.session_records(SESSION)[0]
+    offered = agent.run(state, USER.replace("noon", "6 PM"))
+    assert offered.outcome == Outcome.ALTERNATIVES_OFFERED and len(offered.data["slots"]) == 3
+    pending = (state.offer, state.facts, state.action, state.pending_messages)
+
+    report = agent.run(state, OPERATOR_REPORT)
+    assert report.outcome == Outcome.ESCALATED and report.data["priority"] == "urgent"
+    assert report.data["reason"] == "technical_fault"
+    assert (state.offer, state.facts, state.action, state.pending_messages) == pending
+    assert agent.model.contexts[-1]["pending_offer"] is None
+    assert tools.session_records(SESSION) == (before, [report.data])
+
+    repeat = agent.run(state, OPERATOR_REPORT.removesuffix("?") + " .")
+    assert repeat.outcome == Outcome.TICKET_FOUND and repeat.data == report.data and not repeat.model_requests
+    assert state.offer == pending[0]
+
+    booking = agent.run(state, selection)
+    assert booking.outcome == Outcome.BOOKED
+    assert booking.data["starts_at"] == offered.data["slots"][2]["starts_at"]
+    assert booking.activity[-1].authorization == "accepted_alternative"
+    assert tools.tickets_for_session(SESSION) == [report.data]
+
+
+@pytest.mark.parametrize("model_result", [
+    decision("NEEDS_CLARIFICATION", "pincode"),
+    ModelTurn(text="What sort of charging appointment would you like?"),
+    ModelError("models_unavailable", attempted=False),
+])
+def test_fresh_incident_gets_a_persisted_ticket_even_when_the_model_misses_it(sandbox, model_result):
+    tools, state = sandbox
+    agent, _ = start(sandbox, model_result)
+    initial_bookings = tools.session_records(SESSION)[0]
+    reply = agent.run(state, OPERATOR_REPORT)
+    assert reply.outcome == Outcome.ESCALATED
+    assert reply.data["reason"] == "technical_fault" and reply.data["priority"] == "urgent"
+    assert reply.activity[-1].tool == "escalate_to_human"
+    assert tools.session_records(SESSION) == (initial_bookings, [reply.data])
+
+
+def test_grounded_fault_cannot_authorize_a_booking_in_the_same_turn(sandbox):
+    tools, state = sandbox
+    agent, _ = start(sandbox, calls(("find_available_slots", SEARCH), ("create_booking", CREATE)),
+                     decision("NEEDS_CLARIFICATION", "intent"))
+    initial_bookings = tools.session_records(SESSION)[0]
+    reply = agent.run(state, f"{USER} The demo charging connector is damaged.")
+    assert reply.outcome == Outcome.ESCALATED
+    assert [(item.tool, item.result.status) for item in reply.activity] == [
+        ("find_available_slots", "exact"), ("create_booking", "authorization_required"),
+        ("escalate_to_human", "escalated"),
+    ]
+    assert tools.session_records(SESSION) == (initial_bookings, [reply.data])
+
+
+def test_unverified_fault_inquiry_creates_no_ticket(sandbox):
+    tools, state = sandbox
+    agent, _ = start(sandbox, calls(escalation("technical_fault")), decision("NEEDS_CLARIFICATION", "intent"))
+    reply = agent.run(state, "Can you check if charging stopped?")
+    assert reply.outcome == Outcome.NEEDS_CLARIFICATION
+    assert reply.activity[-1].result.status == "incident_not_applicable"
+    assert tools.tickets_for_session(SESSION) == []
+
+
+def test_failed_incident_write_returns_an_error_without_a_ticket_confirmation(sandbox):
+    tools, state = sandbox
+    tools.db.executescript("""
+        CREATE TRIGGER block_incident_insert BEFORE INSERT ON escalation_tickets
+        BEGIN SELECT RAISE(ABORT, 'simulated ticket write failure'); END;
+    """)
+    agent, _ = start(sandbox, decision("NEEDS_CLARIFICATION", "pincode"))
+    reply = agent.run(state, OPERATOR_REPORT)
+    assert reply.outcome == Outcome.ERROR and reply.model_error == "storage_error"
+    assert [entry.result.status for entry in reply.activity] == ["storage_error"]
+    assert tools.tickets_for_session(SESSION) == []
 
 
 @pytest.mark.parametrize("message", ["close the tickets", "mark it as close"])
